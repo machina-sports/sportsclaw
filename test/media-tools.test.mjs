@@ -830,11 +830,12 @@ describe("media story tools: a voiced story has a voice", { skip: NO_FFMPEG }, (
     wav.write("RIFF", 0); wav.writeUInt32LE(36 + 1600, 4); wav.write("WAVEfmt ", 8); wav.writeUInt32LE(16, 16);
     wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28);
     wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write("data", 36); wav.writeUInt32LE(1600, 40);
-    const service = { down: true };
+    // failAt: the call number (1-based), or the numbers, that fail even while the service is up.
+    const service = { down: true, calls: 0, failAt: 0 };
     const server = http.createServer((req, res) => {
       req.resume();
       req.on("end", () => {
-        if (service.down) {
+        if (service.down || [].concat(service.failAt).includes(++service.calls)) {
           res.statusCode = 503;
           res.end("unavailable");
         } else {
@@ -903,8 +904,102 @@ describe("media story tools: a voiced story has a voice", { skip: NO_FFMPEG }, (
 
     service.down = false;
     const voices = ok(await speak(call, p, ["line_1", "line_2"])).voices.map((v) => v.voiceArtifactId);
-    refused(await call("story_timeline_build", story(p)), "voice_missing");
+    // No longer excused: the voices made are filled in (a captioned segment never goes silent by omission).
+    ok(await call("story_timeline_build", story(p)));
     ok(await call("story_timeline_build", story(p, voices)));
+  });
+
+  it("after two lines fail in one call, the rest are not tried", async () => {
+    const service = await speechService();
+    service.down = false;
+    service.failAt = [2, 3];
+    const { call } = await make({ inference: service.inference });
+    const { indexId } = await openAndIndex(call);
+    const facts = ok(await call("story_facts_collect"));
+    const lines = [WRITER_LINES[0], WRITER_LINES[2], { text: "Jones scores.", cites: ["ev_2"] }, { text: "Jones scores again.", cites: ["ev_2"] }];
+    const checked = ok(await call("story_check_lines", { indexArtifactId: indexId, factsArtifactId: facts.factsArtifactId, lines }));
+    assert.equal(checked.passed.length, 4);
+
+    const r = ok(await call("speech_synthesize", { linesArtifactId: checked.linesArtifactId, lineIds: ["line_1", "line_2", "line_3", "line_4"] }));
+    assert.deepEqual(r.voices.map((v) => v.lineId), ["line_1"]);
+    assert.deepEqual(r.failed.map((f) => [f.lineId, f.code]), [["line_2", "provider_error"], ["line_3", "provider_error"], ["line_4", "not_tried"]]);
+    assert.equal(service.calls, 3); // the service was down, not one line: line 4 would have waited out its timeout too
+  });
+
+  it("a speech failure on line 3 keeps the voices of lines 1 and 2", async () => {
+    const service = await speechService();
+    service.down = false;
+    service.failAt = 3;
+    const { call, media } = await make({ inference: service.inference });
+    const { src, indexId } = await openAndIndex(call);
+    const facts = ok(await call("story_facts_collect"));
+    const lines = [WRITER_LINES[0], WRITER_LINES[2], { text: "Jones scores.", cites: ["ev_2"] }];
+    const checked = ok(await call("story_check_lines", { indexArtifactId: indexId, factsArtifactId: facts.factsArtifactId, lines }));
+    assert.equal(checked.passed.length, 3);
+
+    const r = ok(await call("speech_synthesize", { linesArtifactId: checked.linesArtifactId, lineIds: ["line_1", "line_2", "line_3"] }));
+    assert.deepEqual(r.voices.map((v) => v.lineId), ["line_1", "line_2"]);
+    assert.deepEqual(r.failed, [{ lineId: "line_3", error_code: "speech_failed", code: "provider_error" }]);
+    assert.deepEqual(media.steps.at(-1).artifactIds, r.voices.map((v) => v.voiceArtifactId));
+
+    // The kept voices fit their lines; the failed line may go without one, as before.
+    const [one, two] = r.voices.map((v) => v.voiceArtifactId);
+    ok(await call("story_timeline_build", { timeline: {
+      version: 1, sourceArtifactId: src.sourceArtifactId, linesArtifactId: checked.linesArtifactId,
+      segments: [
+        { kind: "clip", eventId: "ev_1", lineId: "line_1", voiceArtifactId: one },
+        { kind: "card", cardSeconds: 2, lineId: "line_2", voiceArtifactId: two },
+        { kind: "clip", eventId: "ev_2", lineId: "line_3" },
+      ],
+    } }));
+  });
+});
+
+describe("media story tools: a clip carries its own line's voice", { skip: NO_FFMPEG }, () => {
+  const timelineDoc = (workspaceDir, id) =>
+    JSON.parse(readFileSync(JSON.parse(readFileSync(join(workspaceDir, "artifacts", `${id}.json`), "utf8")).artifact.path, "utf8"));
+  const one = (p, linesArtifactId, seg) => ({ timeline: { version: 1, sourceArtifactId: p.src.sourceArtifactId, linesArtifactId, segments: [seg] } });
+
+  it("story_timeline_build refuses a voice spoken for another line (voice_not_line)", async () => {
+    const { call, media } = await make();
+    const p = await prepared(call); // voices[0] says line_1, voices[1] says line_2
+    const r = await call("story_timeline_build", one(p, p.checked.linesArtifactId, { kind: "clip", eventId: "ev_1", lineId: "line_1", voiceArtifactId: p.voices[1] }));
+    refused(r, "voice_not_line");
+    assert.match(r.message, /Segment 0 \(line_1\)/);
+    assert.ok(r.message.includes(p.voices[1]), r.message);
+    assert.ok(r.message.includes(`line_1's voice is ${p.voices[0]}`), r.message);
+    assert.equal(media.steps.at(-1).refused, "voice_not_line");
+    ok(await call("story_timeline_build", one(p, p.checked.linesArtifactId, { kind: "clip", eventId: "ev_1", lineId: "line_1", voiceArtifactId: p.voices[0] })));
+  });
+
+  it("a voice made before the lines were checked again still fits the same text", async () => {
+    const { call } = await make();
+    const p = await prepared(call); // line_2 is "Smith finished with 38 points.", spoken as voices[1]
+    // Checked again with only that line: it is renumbered line_1.
+    const again = ok(await call("story_check_lines", { indexArtifactId: p.indexId, factsArtifactId: p.facts.factsArtifactId, lines: [WRITER_LINES[2]] }));
+    assert.deepEqual(again.passed, [{ lineId: "line_1", text: WRITER_LINES[2].text }]);
+    ok(await call("story_timeline_build", one(p, again.linesArtifactId, { kind: "card", cardSeconds: 2, lineId: "line_1", voiceArtifactId: p.voices[1] })));
+    // The voice the old line_1 had says other words.
+    refused(await call("story_timeline_build", one(p, again.linesArtifactId, { kind: "card", cardSeconds: 2, lineId: "line_1", voiceArtifactId: p.voices[0] })), "voice_not_line");
+  });
+
+  it("a clip with a line and no voice gets that line's voice", async () => {
+    const { call, workspaceDir } = await make();
+    const p = await prepared(call);
+    const built = ok(await call("story_timeline_build", one(p, p.checked.linesArtifactId, { kind: "clip", eventId: "ev_1", lineId: "line_1" })));
+    assert.equal(timelineDoc(workspaceDir, built.timelineArtifactId).segments[0].voiceArtifactId, p.voices[0]);
+  });
+
+  it("two clips of the same play -> clip_repeats", async () => {
+    const { call } = await make();
+    const p = await prepared(call);
+    const t = {
+      version: 1, sourceArtifactId: p.src.sourceArtifactId, linesArtifactId: p.checked.linesArtifactId,
+      segments: [{ kind: "clip", eventId: "ev_1", lineId: "line_1", voiceArtifactId: p.voices[0] }, { kind: "clip", eventId: "ev_2" }, { kind: "clip", eventId: "ev_1" }],
+    };
+    const r = await call("story_timeline_build", { timeline: t });
+    refused(r, "clip_repeats");
+    assert.match(r.message, /Segments 0 and 2/);
   });
 });
 

@@ -40,7 +40,11 @@
  *     a caption (lineId) and no voiceArtifactId, unless the latest speech_synthesize call for that line in this
  *     run failed in the speech service (`speech_failed`). Checked when the timeline is built, not at render: a
  *     timeline artifact is only ever made here, in this run, so none reaches a renderer unchecked, and the
- *     agent learns of it one cheap call earlier than a render.
+ *     agent learns of it one cheap call earlier than a render. A segment's voice must speak its line's exact
+ *     text (sha256, recorded when speech_synthesize made it; `voice_not_line`), so a voice survives a new check
+ *     that renumbers the lines; a captioned segment with no voice gets this run's voice for its text, if any.
+ *     A speech_synthesize call keeps the voices it made when some of its lines fail (`failed`); it is refused
+ *     (speech_failed) only when no line was spoken. Two clips of one eventId are refused (`clip_repeats`).
  *   - Renderers: a kind whose produces includes "video" runs only through story_render; media_job_start
  *     refuses it (`renderer_only`), so a renderer never gets a timeline the engine did not resolve.
  *     story_render's optional `input` (never `timeline`) is merged as { timeline, ...input }, validated
@@ -291,6 +295,11 @@ function clock(sec: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
+/** What binds a voice to a line: the sha256 of the exact text it speaks. */
+function textHash(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
 // ---------------------------------------------------------------------------
 // Artifact documents written by the tools or by jobs
 // ---------------------------------------------------------------------------
@@ -495,10 +504,14 @@ function descriptionsFor(kinds: JobKindDecl[], guideSkills: string[]): Record<Me
         ? ` The writer is also given the writing rules of the index's skill (${guideSkills.join(", ")}), so brief is only the story's angle: do not copy rules into it.`
         : ""),
     story_check_lines: `Check lines against the plays and facts they cite. Returns verdicts and a lines-checked artifact of the lines that passed. ${MAX_CHECK_ROUNDS} checks per run.`,
-    speech_synthesize: "Speak checked lines. One voice artifact per line.",
+    speech_synthesize:
+      "Speak checked lines. One voice artifact per line. Lines the speech service failed on are listed in failed; " +
+      "the others keep their voices, so retry only the failed lineIds.",
     story_timeline_build:
       "Validate a story timeline and store it as a timeline artifact. When speech is configured, every segment with a lineId " +
-      "needs that line's voiceArtifactId (voice_missing), unless speech_synthesize failed for the line in this run.",
+      "needs that line's voiceArtifactId (voice_missing), unless speech_synthesize failed for the line in this run. " +
+      "A voice must speak its segment's line (voice_not_line); left out, the line's voice from this run is filled in. " +
+      "Each play is one clip (clip_repeats).",
     story_render: "Render a timeline artifact to a video artifact.",
   };
 }
@@ -578,6 +591,11 @@ export async function createMediaTools(ctx: MediaToolsContext): Promise<{
    * speech service (speech_failed): the lines story_timeline_build lets go without a voice.
    */
   const speechFailed = new Set<string>();
+  /**
+   * voiceArtifactId -> sha256 of the text it speaks, for every voice speech_synthesize made in this run (also a
+   * fact on the artifact). A voice fits a line by its text, not its lineId: a new check renumbers the lines.
+   */
+  const voiceTexts = new Map<string, string>();
 
   const openedShas = () => [...new Set([...sources.values()].map((s) => s.artifact.sha256))];
 
@@ -1016,29 +1034,74 @@ export async function createMediaTools(ctx: MediaToolsContext): Promise<{
       const chosen = lineIds.map((id) => lines.get(id) ?? refuse("unknown_line", `${id.slice(0, 60)} is not a line that passed the check.`));
       if (!ctx.inference?.speech) refuse("no_speech", "No speech route is configured (inference.speech).");
       const voices: { lineId: string; voiceArtifactId: string; durationMs: number }[] = [];
+      const failed: { lineId: string; error_code: string; code?: string }[] = [];
+      let lastFailure: Refusal | undefined;
       const inference = ctx.inference;
-      const keys = chosen.map((line) => `${a.linesArtifactId}/${line.lineId}`);
-      try {
-        for (const line of chosen) {
-          const said = await routed("speech_failed", (onReceipt) =>
+      for (const line of chosen) {
+        const key = `${a.linesArtifactId}/${line.lineId}`;
+        // Two lines failed in this call: the service is down, not one line. The rest are not tried, so the call
+        // does not wait out the speech timeout once per line.
+        if (failed.length >= 2) {
+          speechFailed.add(key);
+          failed.push({ lineId: line.lineId, error_code: "speech_failed", code: "not_tried" });
+          continue;
+        }
+        let said: Awaited<ReturnType<typeof synthesizeSpeech>>;
+        try {
+          said = await routed("speech_failed", (onReceipt) =>
             synthesizeSpeech({ text: line.text, config: inference, ...(voice ? { voice } : {}), abortSignal, onReceipt, env }),
           );
-          const file = `${await storyFile("voice")}.wav`;
-          await fs.writeFile(file, said.audio, { mode: 0o600 });
-          const artifact = await mint({ kind: "voice", path: file });
-          voices.push({ lineId: line.lineId, voiceArtifactId: artifact.id, durationMs: said.durationMs });
+        } catch (err) {
+          // A line the speech service failed on: the lines spoken before it keep their voices.
+          if (!(err instanceof Refusal && err.code === "speech_failed")) throw err;
+          speechFailed.add(key);
+          failed.push({ lineId: line.lineId, error_code: err.code, ...(err.routeCode ? { code: err.routeCode } : {}) });
+          lastFailure = err;
+          continue;
         }
-      } catch (err) {
-        // A failed call returns no voice id for any of its lines, also those spoken before the failing one.
-        if (err instanceof Refusal && err.code === "speech_failed") for (const key of keys) speechFailed.add(key);
-        throw err;
+        const file = `${await storyFile("voice")}.wav`;
+        await fs.writeFile(file, said.audio, { mode: 0o600 });
+        const textSha256 = textHash(line.text);
+        const artifact = await mint({ kind: "voice", path: file, facts: { textSha256 } });
+        voiceTexts.set(artifact.id, textSha256);
+        speechFailed.delete(key);
+        voices.push({ lineId: line.lineId, voiceArtifactId: artifact.id, durationMs: said.durationMs });
       }
-      for (const key of keys) speechFailed.delete(key);
-      return { result: { voices }, artifactIds: voices.map((v) => v.voiceArtifactId) };
+      // No line spoken: the call failed as a whole, as before.
+      if (voices.length === 0 && lastFailure) throw lastFailure;
+      return { result: { voices, ...(failed.length > 0 ? { failed } : {}) }, artifactIds: voices.map((v) => v.voiceArtifactId) };
     },
 
     async story_timeline_build(a) {
       const { resolved } = await resolveForStory(a.timeline);
+      // One clip per play: the same play twice is a mistake, not a replay.
+      const clipAt = new Map<string, number>();
+      resolved.segments.forEach((s, i) => {
+        if (s.kind !== "clip" || s.eventId === undefined) return;
+        const first = clipAt.get(s.eventId);
+        if (first !== undefined) refuse("clip_repeats", `Segments ${first} and ${i} are both clips of ${s.eventId}; show each play once.`);
+        clipAt.set(s.eventId, i);
+      });
+      // A captioned segment's voice says that line's exact text. Without one, the latest voice made in this run
+      // for that text is filled in.
+      resolved.segments.forEach((s, i) => {
+        const caption = resolved.captions[i];
+        if (s.lineId === undefined || caption === null) return;
+        const want = textHash(caption);
+        let right: string | undefined;
+        for (const [id, sha] of voiceTexts) if (sha === want) right = id;
+        if (s.voiceArtifactId === undefined) {
+          if (right !== undefined) s.voiceArtifactId = right;
+        } else if (voiceTexts.get(s.voiceArtifactId) !== want) {
+          refuse(
+            "voice_not_line",
+            `Segment ${i} (${s.lineId}): voice ${s.voiceArtifactId} speaks another line's text. ` +
+              (right !== undefined
+                ? `${s.lineId}'s voice is ${right}: use it.`
+                : `No voice for ${s.lineId}'s text was made in this run: call speech_synthesize for it.`),
+          );
+        }
+      });
       // A voiced story has a voice: with speech configured, every captioned segment carries its line's voice,
       // unless speaking that line failed in this run.
       if (ctx.inference?.speech) {
