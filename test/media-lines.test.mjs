@@ -282,6 +282,34 @@ describe("draftLines", () => {
     });
   });
 
+  it("parseDraft accepts an array wrapped in prose or an untagged fence", async () => {
+    for (const reply of [
+      "Here are the lines:\n" + JSON.stringify(LINES) + "\nHope that works.",
+      "```\n" + JSON.stringify(LINES) + "\n```",
+      "Sure.\n```JSON\n" + JSON.stringify(LINES, null, 2) + "\n```",
+    ]) {
+      await withModel(reply, async (baseUrl) => {
+        const lines = await draftLines({ inference: writerAt(baseUrl), brief: "b", events: EVENTS, facts: FACTS, maxLines: 4 });
+        assert.deepEqual(lines, LINES, reply);
+      });
+    }
+  });
+
+  it("a wrapped reply with no usable array is still draft_unusable", async () => {
+    const isUnusable = (err) => err instanceof LinesError && err.code === "draft_unusable";
+    for (const reply of [
+      "Lines: [Jokic from deep] and [Murray at the rim]",
+      'Here: [{"text":"","cites":[]}] done',
+      'Here: [{"text":"x","cites":"ev_1"}] done',
+      "Each line is {text, cites: string[]}.",
+      "Nothing to say: [] sorry",
+    ]) {
+      await withModel(reply, async (baseUrl) => {
+        await assert.rejects(draftLines({ inference: writerAt(baseUrl), brief: "b", events: EVENTS, facts: FACTS, maxLines: 3 }), isUnusable, reply);
+      });
+    }
+  });
+
   it("throws draft_unusable on prose, a wrong shape, or the mock route's echo", async () => {
     const isUnusable = (err) => err instanceof LinesError && err.code === "draft_unusable";
     for (const reply of ["Here are your lines: Jokic from deep.", '[{"text":"","cites":[]}]', '[{"text":"x","cites":"ev_1"}]', '{"text":"x"}']) {

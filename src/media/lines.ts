@@ -98,15 +98,27 @@ function parseDraft(reply: unknown): DraftLine[] {
   try {
     doc = JSON.parse(body);
   } catch {
-    throw unusable("it is not a JSON array");
+    doc = undefined;
   }
-  if (!Array.isArray(doc)) throw unusable("it is not a JSON array");
+  if (!Array.isArray(doc)) {
+    // A writer may wrap the array in a sentence or an untagged fence: try from the first "[" to the last "]".
+    // The wrapped array must hold at least one line, so a stray "[]" in prose is not a draft.
+    const from = body.indexOf("[");
+    const to = body.lastIndexOf("]");
+    try {
+      doc = from >= 0 && to > from ? JSON.parse(body.slice(from, to + 1)) : undefined;
+    } catch {
+      doc = undefined;
+    }
+    if (!Array.isArray(doc) || doc.length === 0) throw unusable("it is not a JSON array");
+  }
   if (!doc.every(isDraftLine)) throw unusable("each element must be { text: non-empty string, cites: string[] }");
   return doc.map((l) => ({ text: l.text, cites: [...l.cites] }));
 }
 
 /**
- * One writer-role call; its reply must be a JSON array of { text, cites } (optionally in one ```json fence).
+ * One writer-role call; its reply must be a JSON array of { text, cites } (optionally in one ```json fence,
+ * or else wrapped in other text: then the first "[" to the last "]" must be a non-empty such array).
  * `guide` (a skill's writing rules) goes into the prompt word for word, after the brief.
  */
 export async function draftLines(args: {
