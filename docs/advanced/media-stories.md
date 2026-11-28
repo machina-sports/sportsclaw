@@ -155,7 +155,8 @@ Rules the engine enforces:
 - **Event index.** `media_find_events` reads a job-made `event-index` artifact and refuses
   (`bad_index`) one that is not exactly `{ version: 1, sourceSha256, events, skipped }` for
   the source, with each event exactly `{ eventId, actionId, period, clockSec, label, type,
-  people, videoSec, startSec, endSec }`.
+  people, videoSec, startSec, endSec }` and optionally `numbers`: a list of at most 8 finite
+  numbers (see [Line checks](#line-checks)).
 - **Prepared once.** Artifacts a job marks `shared` (and every artifact of a
   [prep job](#prep-jobs)) are registered for the source's sha256. A later run that opens the
   same file sees them in `shared` and can use them. Under `rightsCheck: "require"`, a shared
@@ -165,7 +166,8 @@ Rules the engine enforces:
 Every call is recorded on the run trace as `mediaSteps`
 (`{ tool, artifactIds, jobId?, input }`, in call order; `input` is the call's arguments with
 every string cut to 200 characters; `story_check_lines` steps also name the `checker` that
-ran), next to `numberGrounding`, so a run shows the agent ran
+ran, and a `media_job_start` step has `after` when its job runs after others, see
+[Chaining jobs](#chaining-jobs)), next to `numberGrounding`, so a run shows the agent ran
 each step and which ids each step took. A `story_draft_lines` step shows what the writer was
 told and what it wrote: its `input.brief` is kept whole (the tool takes up to 2000 characters),
 and it has an `output`, `{ lines, writingGuide? }`: the lines the writer returned (each text
@@ -187,8 +189,13 @@ ok:
 - each cite names an event in the index or a fact; a line has at least one cite;
 - every number in the line appears in the evidence it cites.
 
-An event's evidence is its clock as the writer is shown it (`period 4 0:15`), its label and
-its people, so "with 15 seconds left" can be backed by the play it cites.
+An event's evidence is its clock as the writer is shown it (`period 4 0:15`), its label, its
+people and its `numbers`, so "with 15 seconds left" can be backed by the play it cites.
+`numbers` is what the skill's index job worked out that the label does not spell: for a label
+that ends with the score, `"(HOME 32, AWAY 21)"`, the job writes `"numbers": [11]` so a line
+citing that play may say the lead is eleven. The engine reads no score out of a label; it only
+checks the field at intake (a list of at most 8 finite numbers, else `bad_index`). The writer is
+not shown `numbers`.
 
 The engine's number check is the same as the answer number check, with its limits: it skips
 one-digit numbers, ordinals ("4th"), tokens such as "Q4", and the number words one to nine.

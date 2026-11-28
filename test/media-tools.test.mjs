@@ -1036,6 +1036,25 @@ describe("media story tools: event index", () => {
       refused(await call("media_find_events", { indexArtifactId: indexId }), "bad_index");
     }
   });
+
+  it("an event may carry numbers (at most 8 finite numbers) a line citing it may say; anything else there -> bad_index", async () => {
+    const index = async (numbers) => {
+      const { call } = await make();
+      const src = ok(await call("media_source_open", { path: "media/game.mp4" }));
+      const events = [{ ...EVENTS[0], label: "Smith 3PT jump shot (A 32, B 21)", numbers }, EVENTS[1]];
+      const job = ok(await call("media_job_start", { skill: SKILL, kind: "make-index", input: { events }, sourceArtifactId: src.sourceArtifactId }));
+      const st = ok(await call("media_job_status", { jobId: job.jobId, waitSec: 30 }));
+      return { call, indexId: st.artifacts[0].artifactId };
+    };
+    const good = await index([11]);
+    ok(await good.call("media_find_events", { indexArtifactId: good.indexId }));
+    const lead = ok(await good.call("story_check_lines", { indexArtifactId: good.indexId, lines: [{ text: "Smith's side leads by eleven.", cites: ["ev_1"] }] }));
+    assert.equal(lead.verdicts[0].ok, true, JSON.stringify(lead.verdicts));
+    for (const numbers of [["11"], [1, 2, 3, 4, 5, 6, 7, 8, 9], 11, null]) {
+      const bad = await index(numbers);
+      refused(await bad.call("media_find_events", { indexArtifactId: bad.indexId }), "bad_index");
+    }
+  });
 });
 
 describe("media story tools: facts and checks", () => {

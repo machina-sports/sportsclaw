@@ -85,7 +85,7 @@ import { SpeechRouteError, synthesizeSpeech } from "../inference/speech.js";
 import type { HostToolDef, RunToolResult, SkillGuide } from "../types.js";
 import { ArtifactError, ArtifactStore, hashFile } from "./artifacts.js";
 import { approvedJobBundles, type ApprovedBundle, type JobKindDecl } from "./bundle.js";
-import { DEFAULT_FIND_LIMIT, MAX_FIND_LIMIT, findEvents, matchEvents, type EventIndex, type IndexedEvent } from "./event-index.js";
+import { DEFAULT_FIND_LIMIT, MAX_EVENT_NUMBERS, MAX_FIND_LIMIT, findEvents, matchEvents, type EventIndex, type IndexedEvent } from "./event-index.js";
 import { DEFAULT_MAX_JOBS_PER_RUN, JobError, LocalJobRunner, inputErrors, rightsCleared, type JobArtifactRef, type JobRecord, type JobRunner } from "./jobs.js";
 import { LinesError, checkLines, collectFacts, draftLines, jobLineChecker, type CheckedLine, type DraftLine, type Fact, type LineChecker } from "./lines.js";
 import { MediaPrep, type PrepSink } from "./prep.js";
@@ -369,9 +369,11 @@ const EVENT_KEYS = "actionId,clockSec,endSec,eventId,label,people,period,startSe
 
 function isIndexedEvent(e: unknown): e is IndexedEvent {
   const finite = (v: unknown) => typeof v === "number" && Number.isFinite(v);
+  if (!isPlainObject(e)) return false;
+  const { numbers, ...rest } = e;
   return (
-    isPlainObject(e) &&
-    Object.keys(e).sort().join(",") === EVENT_KEYS &&
+    (numbers === undefined || (Array.isArray(numbers) && numbers.length <= MAX_EVENT_NUMBERS && numbers.every(finite))) &&
+    Object.keys(rest).sort().join(",") === EVENT_KEYS &&
     typeof e.eventId === "string" && e.eventId !== "" &&
     typeof e.actionId === "string" &&
     typeof e.period === "number" && Number.isInteger(e.period) && e.period >= 1 &&
@@ -389,7 +391,7 @@ function parseIndex(doc: unknown, sourceShas: string[]): EventIndex {
   }
   if (doc.version !== 1) bad("version must be 1");
   if (typeof doc.sourceSha256 !== "string" || !sourceShas.includes(doc.sourceSha256)) bad("it is for another source");
-  if (!Array.isArray(doc.events) || !doc.events.every(isIndexedEvent)) bad("each event must have exactly the indexed-event fields");
+  if (!Array.isArray(doc.events) || !doc.events.every(isIndexedEvent)) bad(`each event must have exactly the indexed-event fields, and optionally numbers: a list of at most ${MAX_EVENT_NUMBERS} numbers`);
   const ids = new Set((doc.events as IndexedEvent[]).map((e) => e.eventId));
   if (ids.size !== (doc.events as IndexedEvent[]).length) bad("event ids repeat");
   const skippedOk = (s: unknown) =>

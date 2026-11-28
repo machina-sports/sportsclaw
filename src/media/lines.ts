@@ -187,9 +187,8 @@ function builtInReasons(line: DraftLine, events: Map<string, IndexedEvent>, fact
     const e = events.get(c);
     // The clock as the writer was shown it (draftPrompt), so "with 15 seconds left" can be backed.
     if (e) sources.push([`period ${e.period} ${clock(e.clockSec)}`, e.label, ...e.people].join(" "));
-    // The margin of the score the label ends with, so "leads by eleven" can be backed.
-    const score = e?.label.match(/ \(([A-Z][A-Z0-9]{0,4}) (\d{1,3}), ([A-Z][A-Z0-9]{0,4}) (\d{1,3})\)$/);
-    if (score) sources.push(String(Math.abs(Number(score[2]) - Number(score[4]))));
+    // Numbers the skill's index job worked out for the event (a lead from its score), so "leads by eleven" can be backed.
+    for (const n of e?.numbers ?? []) sources.push(String(n));
     const f = facts.get(c);
     if (f) sources.push(f.output);
   }

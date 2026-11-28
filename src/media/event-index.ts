@@ -18,7 +18,15 @@ export interface IndexedEvent {
   videoSec: number;
   startSec: number;
   endSec: number;
+  /**
+   * Numbers a line citing this event may say besides those in its label, people and clock, which the skill's
+   * index job worked out (a lead from the score its label shows, say). At most MAX_EVENT_NUMBERS.
+   */
+  numbers?: number[];
 }
+
+/** Most `numbers` one indexed event may carry. */
+export const MAX_EVENT_NUMBERS = 8;
 
 export interface EventIndex {
   version: 1;

@@ -99,10 +99,11 @@ describe("checkLines (built-in checks)", () => {
     assert.equal(shown.verdicts[0].ok, true, JSON.stringify(shown.verdicts));
   });
 
-  it("the margin of the score a cited label ends with is evidence: 'leads by eleven' passes, thirteen does not", async () => {
+  it("an event's numbers are evidence: with the margin of its score there, 'leads by eleven' passes, thirteen does not", async () => {
     const shot = "Army's number 12 makes a three point shot against Marine Corps, assisted by number 10";
-    const ev = (label) => [{ eventId: "ev_9", actionId: "9", period: 2, clockSec: 200, label, type: "shot", people: [], videoSec: 50, startSec: 44, endSec: 54 }];
-    const scored = ev(`${shot} (ARMY 32, USMC 21)`);
+    const ev = (label, numbers) => [{ eventId: "ev_9", actionId: "9", period: 2, clockSec: 200, label, type: "shot", people: [], videoSec: 50, startSec: 44, endSec: 54, ...(numbers ? { numbers } : {}) }];
+    // What the skill's index job writes for a label that ends with the score: the margin, as a number.
+    const scored = ev(`${shot} (ARMY 32, USMC 21)`, [11]);
     for (const text of ["Twelve rises up and fires away. Army leads by eleven points now.", "Army leads by 11 points now."]) {
       const good = await checkLines({ lines: [{ text, cites: ["ev_9"] }], events: scored, facts: [] });
       assert.deepEqual(good.verdicts, [{ text, ok: true, reasons: [] }]);
@@ -110,12 +111,15 @@ describe("checkLines (built-in checks)", () => {
     const bad = await checkLines({ lines: [{ text: "Army leads by thirteen points now.", cites: ["ev_9"] }], events: scored, facts: [] });
     assert.deepEqual(bad.verdicts[0].reasons, ["unsupported_number"]);
     assert.deepEqual(bad.verdicts[0].unsupported, ["13"]);
-    // No score suffix, or the bracket not at the end of the label: no margin.
-    for (const label of [shot, `${shot} (ARMY 32, USMC 21) after review`]) {
+    // The engine no longer reads a score out of a label: without numbers, the same label backs no margin.
+    for (const label of [`${shot} (ARMY 32, USMC 21)`, shot]) {
       const none = await checkLines({ lines: [{ text: "Army leads by eleven points now.", cites: ["ev_9"] }], events: ev(label), facts: [] });
       assert.deepEqual(none.verdicts[0].reasons, ["unsupported_number"]);
       assert.deepEqual(none.verdicts[0].unsupported, ["11"]);
     }
+    // An event's numbers back only lines that cite it.
+    const other = await checkLines({ lines: [{ text: "Army leads by eleven points now.", cites: ["ev_1"] }], events: [...scored, { ...scored[0], eventId: "ev_1", numbers: undefined }], facts: [] });
+    assert.deepEqual(other.verdicts[0].unsupported, ["11"]);
   });
 
   it("an unsupported_number verdict names its numbers, each once; a passing line has no such field", async () => {
