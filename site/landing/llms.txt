@@ -5,7 +5,7 @@
 ## Pages
 
 - [Home](https://sportsclaw.gg/): what SportsClaw is, sports covered, plans and how to start a chat
-- [How it works](https://sportsclaw.gg/how-it-works/): a first question to ask, a historical example with its named source, what the chat remembers and what you don't need to set up
+- [How it works](https://sportsclaw.gg/how-it-works/): questions to try, a sourced NBA box score, and what SportsClaw remembers
 - [For Creators](https://sportsclaw.gg/creators/): guidance for creators who want to show SportsClaw honestly; applications aren't open
 
 ## Developers

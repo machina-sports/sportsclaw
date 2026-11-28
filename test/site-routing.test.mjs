@@ -1,8 +1,8 @@
 // Migration contract for the static site image (see site/README.md):
 //   /             personal-agent homepage, served from site/landing/
 //   /creators/    informational creators page, site/landing/creators/
-//   /privacy/     review-draft privacy page, site/landing/privacy/
-//   /terms/       review-draft terms page, site/landing/terms/
+//   /privacy/     privacy notice, site/landing/privacy/
+//   /terms/       terms of use, site/landing/terms/
 //   /how-it-works/ public consumer guide, site/landing/how-it-works/
 //   /llms.txt, /sitemap.xml  first-party discovery files, site/landing/
 //   /opensource/  VitePress developer site
@@ -30,34 +30,39 @@ const DEFAULT_PROMPT = "What changed in my team's last game? Ask me which team f
 const LEGAL_PAGES = ["privacy", "terms"];
 const pageHtmlPath = (page) => join(landingDir, page, "index.html");
 const SITE_FOOTER_LINKS = ["/privacy/", "/terms/"];
+// Subpage mobile menu (shared /assets/navigation.css): the same destinations on every subpage.
+const SUBPAGE_MENU_LINKS = ["/", "/how-it-works/", "/creators/", "/opensource/", "/privacy/", "/terms/"];
+const SUBPAGES = ["creators", "how-it-works", "privacy", "terms"];
 
 const read = (...parts) => readFileSync(join(root, ...parts), "utf8");
 
 test("consumer guide, question starters, and discovery are linked", () => {
   const home = readFileSync(landingHtmlPath, "utf8");
   assert.match(home, /href="\/how-it-works\/"/);
-  assert.match(home, /Copy question/);
+  assert.doesNotMatch(home, /Copy question|\bclipboard\b|execCommand\(\s*["']copy/i, "no copy-to-clipboard control");
   assert.doesNotMatch(home, /hi%2C%20what%20can%20you%20do/i);
   const guide = readFileSync(pageHtmlPath("how-it-works"), "utf8");
   assert.match(guide, /rel="canonical" href="https:\/\/sportsclaw\.gg\/how-it-works\/"/);
-  assert.match(guide, /historical example/i);
+  assert.match(guide, /id="historical-example"/);
   assert.match(guide, /nba\.com/);
   assert.match(readFileSync(creatorsHtmlPath, "utf8"), /href="\/how-it-works\/#/);
   assert.match(read("site", "landing", "llms.txt"), /\/opensource\/llms\.txt/);
   assert.match(read("site", "landing", "sitemap.xml"), /https:\/\/sportsclaw\.gg\/how-it-works\//);
 });
 
-test("homepage hero is a labeled historical example, not a chat mock", () => {
+test("homepage hero shows a sourced, dated box score, not a chat mock", () => {
   const html = stripHtmlComments(readFileSync(landingHtmlPath, "utf8"));
   const hero = html.match(/<section class="hero"[\s\S]*?<\/section>/)?.[0] ?? "";
-  const text = visibleText(hero);
-  assert.match(text, /Historical example · editorial, not an actual chat/);
-  assert.match(text, /May 31, 2025/);
-  assert.match(text, /Pacers 125, Knicks 108/);
-  assert.match(text, /34–13/);
-  assert.match(text, /25–10/);
-  assert.match(text, /NBA\.com/);
-  assert.match(hero, /href="\/how-it-works\/#historical-example"/);
+  const box = hero.match(/<figure class="box"[\s\S]*?<\/figure>/)?.[0] ?? "";
+  assert.ok(box, "hero carries the box score figure");
+  const text = visibleText(box);
+  assert.match(text, /Final · Game 6/);
+  assert.match(box, /<time datetime="2025-05-31">[^<]*May 31, 2025<\/time>/);
+  assert.match(text, /Pacers 125 Knicks 108/);
+  assert.match(box, /<th scope="row">Points off turnovers<\/th><td>34<\/td><td>13<\/td>/);
+  assert.match(box, /<th scope="row">Fast-break points<\/th><td>25<\/td><td>10<\/td>/);
+  assert.match(text, /Source: NBA\.com Nightly Pulse recap/);
+  assert.match(box, /href="\/how-it-works\/#historical-example"/);
   assert.doesNotMatch(hero, /class="(?:phone|b you|b bot)"/, "no chat mock in the hero");
   assert.doesNotMatch(visibleText(html), /\blive demo\b|\bcaptured\b/i);
 });
@@ -77,13 +82,13 @@ test("starter prompts draft the same question in every Telegram/WhatsApp pair", 
   const prompts = [...html.matchAll(/<button\b[^>]*\bdata-prompt="([^"]+)"/g)].map((m) => m[1]);
   assert.equal(prompts.length, 3);
   assert.equal(prompts[0], DEFAULT_PROMPT);
-  assert.match(html, /<div class="starter-picks"[^>]*\bhidden\b/, "picker only appears with JS");
-  assert.match(html, /<button class="copy-btn" type="button" data-copy hidden>Copy question<\/button>/);
-  assert.match(visibleText(html.match(/<p class="starter-q"[^>]*>[\s\S]*?<\/p>/)?.[0] ?? ""), new RegExp(DEFAULT_PROMPT.replace(/[?.]/g, "\\$&")));
-  assert.match(html, /Couldn't copy\. Select the question above/);
+  assert.match(html, /<div class="picks"[^>]*\bdata-starters\b[^>]*\bhidden\b/, "picker only appears with JS");
+  assert.match(visibleText(html.match(/<p\b[^>]*\bid="starter-q"[^>]*>[\s\S]*?<\/p>/)?.[0] ?? ""), new RegExp(DEFAULT_PROMPT.replace(/[?.]/g, "\\$&")));
+  assert.doesNotMatch(html, /data-copy|copy-btn|Copy question|Couldn't copy/i, "no copy control or copy failure text");
 
   const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]).join("\n");
   assert.doesNotMatch(scripts, /\bfetch\(|XMLHttpRequest|sendBeacon|WebSocket|new Image\(|analytics|gtag/i, "no network or telemetry");
+  assert.doesNotMatch(scripts, /navigator\.clipboard|\bclipboard\b|execCommand/i, "no clipboard access");
   assert.doesNotMatch(html, /<script\b[^>]*\bsrc=/i);
 });
 
@@ -93,8 +98,12 @@ test("how-it-works guide is static, sourced and links only where expected", () =
   assert.doesNotMatch(html, /<script\b|<form\b|<input\b|<iframe\b|<img\b|noindex/i);
   for (const id of ["first-question", "historical-example", "ask-your-team"]) assert.match(html, new RegExp(`id="${id}"`));
   assert.match(text, /May 31, 2025/);
-  assert.match(text, /Pacers 125, Knicks 108/);
-  assert.match(text, /isn't a captured SportsClaw chat/);
+  assert.match(text, /Pacers 125 Knicks 108/);
+  assert.match(html, /<th scope="row">Points off turnovers<\/th><td>34<\/td><td>13<\/td>/);
+  assert.match(html, /<th scope="row">Fast-break points<\/th><td>25<\/td><td>10<\/td>/);
+  assert.match(text, /built from a published recap/);
+  assert.match(text, /Figures as published there/);
+  assert.doesNotMatch(text, /\blive demo\b|\bcaptured\b/i);
   assert.match(text, /within the same chat/i);
   assert.match(text, /no account, fantasy league or wallet to connect or sync/);
   assert.match(text, /never places bets or trades/);
@@ -105,7 +114,7 @@ test("how-it-works guide is static, sourced and links only where expected", () =
   const guideChatLinks = links.filter((href) => /^https:\/\/(?:t\.me|wa\.me)\//.test(href));
   assert.deepEqual(guideChatLinks, [...new Set(homeChatLinks)], "guide uses both approved chat destinations and matching drafts");
   for (const href of links) {
-    assert.ok(["/", "/#start-chat", "/creators/", "/opensource/", "#main", NBA_SOURCE, ...SITE_FOOTER_LINKS, ...homeChatLinks].includes(href), `unexpected guide link ${href}`);
+    assert.ok(["/", "/#start-chat", "/how-it-works/", "/creators/", "/opensource/", "#main", NBA_SOURCE, ...SITE_FOOTER_LINKS, ...homeChatLinks].includes(href), `unexpected guide link ${href}`);
   }
   assert.ok(links.includes(NBA_SOURCE), "names and links the NBA.com source");
   const footer = footerLinks(html);
@@ -351,7 +360,7 @@ function footerLinks(html) {
   return [...footer.matchAll(/<a\b[^>]*?\shref\s*=\s*["']([^"']*)["']/gi)].map((m) => m[1]);
 }
 
-test("homepage links point at /opensource/, /creators/ and the legal drafts", () => {
+test("homepage links point at /opensource/, /creators/ and the legal pages", () => {
   const html = readFileSync(landingHtmlPath, "utf8");
   assert.doesNotMatch(html, /href\s*[~^$*|]?=\s*["']?\/open-source/, "stale /open-source link or selector");
 
@@ -373,7 +382,7 @@ test("creators page links and assets stay on the static site", () => {
   const internal = [...stripHtmlComments(html).matchAll(/<a\b[^>]*?\shref\s*=\s*["']([^"']*)["']/gi)].map((m) => m[1]);
   for (const href of internal) {
     assert.ok(
-      ["/", "/#start-chat", "/opensource/", "#main", ...GUIDE_LINKS, ...SITE_FOOTER_LINKS].includes(href),
+      ["/", "/#start-chat", "/creators/", "/opensource/", "#main", ...GUIDE_LINKS, ...SITE_FOOTER_LINKS].includes(href),
       `unexpected creators link ${href}`,
     );
   }
@@ -461,37 +470,41 @@ test("homepage carries the approved copy", () => {
 
 test("homepage links to an informational creators page", () => {
   const home = readFileSync(landingHtmlPath, "utf8");
-  assert.equal([...home.matchAll(/href="\/creators\/"/g)].length, 2);
+  // Desktop nav, mobile menu and footer.
+  assert.equal([...home.matchAll(/href="\/creators\/"/g)].length, 3);
   const creators = readFileSync(new URL("../site/landing/creators/index.html", import.meta.url), "utf8");
   assert.match(visibleText(creators), /applications (?:are not|aren’t|aren't) open/i);
   assert.match(creators, /href="\/#start-chat"/);
   assert.doesNotMatch(creators, /<form\b|<input\b|<script\b|mailto:/i);
 });
 
-test("legal drafts are static, noindex, marked not in effect and linked to each other", () => {
+test("legal pages are static, canonical, indexable and linked to each other", () => {
   for (const page of LEGAL_PAGES) {
     const raw = readFileSync(pageHtmlPath(page), "utf8");
     const html = stripHtmlComments(raw);
     const text = visibleText(html);
     const other = page === "privacy" ? "terms" : "privacy";
 
-    assert.match(html, /<meta\s+name="robots"\s+content="[^"]*\bnoindex\b[^"]*"\s*\/?>/i, `/${page}/ must be noindex`);
-    assert.doesNotMatch(html, /rel="canonical"|property="og:/i, `/${page}/ draft must not advertise itself`);
-    assert.match(text, /Draft for review\. Not yet in effect\./, `/${page}/ needs the draft notice`);
-    assert.match(text, /has no effective date/i);
-    assert.doesNotMatch(text, /\beffective (?:as of|on|from)\b|\blast updated\b/i, `/${page}/ must not state an effective date`);
+    assert.deepEqual(
+      [...html.matchAll(/<link\b[^>]*\brel="canonical"[^>]*\bhref="([^"]+)"/gi)].map((m) => m[1]),
+      [`https://sportsclaw.gg/${page}/`],
+      `/${page}/ has exactly one canonical URL`,
+    );
+    assert.doesNotMatch(html, /\bnoindex\b/i, `/${page}/ is indexable`);
+    assert.doesNotMatch(text, /\bdraft\b|not (?:yet )?in effect|\bproposed\b/i, `/${page}/ carries no draft wording`);
 
     assert.deepEqual(
       [...html.matchAll(/<link\b[^>]*\brel="stylesheet"[^>]*\bhref="([^"]+)"/gi)].map((m) => m[1]),
-      ["/assets/legal.css"],
-      `/${page}/ uses the shared stylesheet only`,
+      ["/assets/legal.css", "/assets/navigation.css"],
+      `/${page}/ uses the shared stylesheets only`,
     );
     assert.doesNotMatch(html, /<style\b|<script\b|<form\b|<input\b|<iframe\b|<img\b|\bstyle=/i, `/${page}/ must be plain static HTML`);
-    assert.doesNotMatch(html, /\b(?:src|href)\s*=\s*["'](?:https?:)?\/\//i, `/${page}/ must not load or link off-site resources`);
+    const withoutCanonical = html.replace(/<link\b[^>]*\brel="canonical"[^>]*>/gi, "");
+    assert.doesNotMatch(withoutCanonical, /\b(?:src|href)\s*=\s*["'](?:https?:)?\/\//i, `/${page}/ must not load or link off-site resources`);
 
     const links = [...html.matchAll(/<a\b[^>]*?\shref\s*=\s*["']([^"']*)["']/gi)].map((m) => m[1]);
     for (const href of links) {
-      assert.ok(["/", "/privacy/", "/terms/", "#main", "mailto:support@machina.gg"].includes(href), `unexpected /${page}/ link ${href}`);
+      assert.ok([...SUBPAGE_MENU_LINKS, "#main", "mailto:support@machina.gg"].includes(href), `unexpected /${page}/ link ${href}`);
     }
     assert.ok(links.includes("/"), `/${page}/ links home`);
     assert.ok(links.includes(`/${other}/`), `/${page}/ links to /${other}/`);
@@ -502,7 +515,7 @@ test("legal drafts are static, noindex, marked not in effect and linked to each 
       assert.match(text, fact, `/${page}/ is missing ${fact}`);
     }
     assert.match(text, /open-source agent that you or (?:anyone else|others) host/i, `/${page}/ excludes self-hosted copies`);
-    assert.match(text, /future native app/i, `/${page}/ excludes a future native app`);
+    assert.match(text, /the SportsClaw iPhone app/, `/${page}/ covers the iPhone app`);
 
     // Nothing unverified: no fixed periods, named jurisdictions of processing or provider inventory.
     assert.doesNotMatch(text, /\b\d+\s*(?:hours?|days?|weeks?|months?|years?)\b/i, `/${page}/ states a fixed period`);
@@ -511,7 +524,7 @@ test("legal drafts are static, noindex, marked not in effect and linked to each 
   }
 });
 
-test("privacy draft discloses the hosted service's data flows without unverified promises", () => {
+test("privacy notice discloses the hosted service's data flows without unverified promises", () => {
   const text = visibleText(stripHtmlComments(readFileSync(pageHtmlPath("privacy"), "utf8")));
   for (const disclosure of [
     /IP address/,
@@ -519,46 +532,45 @@ test("privacy draft discloses the hosted service's data flows without unverified
     /Telegram user and chat IDs/,
     /WhatsApp phone number/,
     /supported uploads/,
-    /Chat context and preferences/,
+    /Context and preferences we store/,
     /Usage and diagnostic information/,
     /Infrastructure providers/,
     /AI model providers/,
     /Stripe hosts the checkout/,
-    /status of your payments and subscription, with the related Stripe identifiers/,
+    /status of your payments and subscription, and the related Stripe identifiers/,
+    /Apple processes the purchase/,
     /copy of your data, a correction or deletion/,
     /confirm the request comes from you/,
     /doesn't cancel a subscription/,
     /managed in those apps/,
-    /doesn't set fixed retention periods/,
+    /records the law requires/,
   ]) {
-    assert.match(text, disclosure, `privacy draft is missing ${disclosure}`);
+    assert.match(text, disclosure, `privacy notice is missing ${disclosure}`);
   }
   assert.doesNotMatch(text, /\bsell\b|\bsold\b|\brent\b|\b(?:never|not|don't|do not|won't|will not)\s+share\b/i, "no unverified sale/share claims");
   assert.doesNotMatch(text, /\btrain(?:s|ed|ing)?\b/i, "no unverified training claims");
-  assert.doesNotMatch(text, /\bwithin\b|\bpromptly\b|\bbusiness days?\b/i, "no promised response time");
+  assert.doesNotMatch(text, /\bwithin \d|\bpromptly\b|\bbusiness days?\b/i, "no promised response time");
 });
 
-test("terms draft separates AI limits, read-only markets, billing and undecided terms", () => {
+test("terms separate AI limits, read-only markets and billing", () => {
   const text = visibleText(stripHtmlComments(readFileSync(pageHtmlPath("terms"), "utf8")));
   for (const clause of [
     /answers can be wrong, incomplete or out of date/i,
     /not professional, financial, legal or betting advice/,
     /doesn't place bets or trades, take deposits/,
     /have their own terms/,
-    /Please don't/,
+    /Don't:/,
     /isn't a trial/,
     /recurring paid subscription/,
-    /shows the price and how often you're billed before you agree to pay/,
+    /price and billing period are shown before you pay/,
     /renews each billing period until you cancel/,
     /\/billing/,
     /\/upgrade/,
-    /doesn't set a refund policy/,
     /no SportsClaw creator program/,
-    /doesn't yet set any region restrictions, the law that governs these terms or how disputes are resolved/,
     /consumer protection law that can't be waived/,
     /at least 18 and allowed to use SportsClaw under the law where you live/,
   ]) {
-    assert.match(text, clause, `terms draft is missing ${clause}`);
+    assert.match(text, clause, `terms are missing ${clause}`);
   }
   assert.doesNotMatch(text, /arbitrat|class action|jury|\bcourts?\b|governed by the laws? of|\bvenue\b/i, "no invented dispute terms");
   assert.deepEqual([...text.matchAll(/\b(\d{2})\b/g)].map((m) => m[1]), ["18"], "only the agreed proposed age of 18");
@@ -567,53 +579,75 @@ test("terms draft separates AI limits, read-only markets, billing and undecided 
   assert.doesNotMatch(text, /\$\d|\bfree trial\b/i, "price and cadence come from checkout");
 });
 
-// iPhone provisions are proposals only: never active, approved or shipped.
-const IOS_SECTION = /<h2>If an iPhone app is released \(proposed, not active\)<\/h2>([\s\S]*?)(?=<h2>)/;
+// The pages describe the iPhone app's data and billing; they make no store-availability claims.
 const IOS_OVERCLAIMS = /\b(?:approved by Apple|Apple (?:has )?approved|available (?:on|in) the App Store|download (?:it|the app)|now available|is live)\b/i;
+const sectionAfter = (html, heading) => visibleText(html.match(new RegExp(`<h2>${heading}</h2>([\\s\\S]*?)(?=<h2>|</main>)`))?.[1] ?? "");
 
-test("privacy draft separates AI processing and keeps iPhone provisions proposed", () => {
+test("privacy notice covers AI processing, iPhone consent and in-app deletion", () => {
   const html = stripHtmlComments(readFileSync(pageHtmlPath("privacy"), "utf8"));
   const text = visibleText(html);
+  const ai = sectionAfter(html, "AI processing");
+  assert.ok(ai, "privacy notice needs the AI processing section");
   for (const clause of [
-    /AI processing/,
-    /may process your message, supported uploads and relevant chat context/,
-    /records the law requires us to keep/,
+    /third-party AI model providers process your message, supported uploads and relevant context/,
+    /Before sending personal data.*ask for your explicit permission/,
+    /what we share, who receives it and why/,
+    /withdraw permission/i,
   ]) {
-    assert.match(text, clause, `privacy draft is missing ${clause}`);
+    assert.match(ai, clause, `privacy AI section is missing ${clause}`);
   }
-  const ios = visibleText(html.match(IOS_SECTION)?.[1] ?? "");
-  assert.ok(ios, "privacy draft needs the proposed iPhone section");
-  for (const clause of [
-    /doesn't cover native app operations/,
-    /App Store privacy details/,
-    /explicit permission before sending that data/,
-    /withdraw that permission/,
-    /start deleting it in the app/,
-  ]) {
-    assert.match(ios, clause, `privacy iPhone section is missing ${clause}`);
+  for (const clause of [/When the iPhone app supports account creation.*request account deletion in the app/, /records the law requires us to keep/]) {
+    assert.match(text, clause, `privacy notice is missing ${clause}`);
   }
-  assert.doesNotMatch(text, IOS_OVERCLAIMS, "no claim the app is approved or shipped");
+  assert.doesNotMatch(text, IOS_OVERCLAIMS, "no App Store availability claim");
 });
 
-test("terms draft keeps Stripe billing separate from proposed Apple billing", () => {
+test("terms keep Stripe billing separate from Apple billing", () => {
   const html = stripHtmlComments(readFileSync(pageHtmlPath("terms"), "utf8"));
   const text = visibleText(html);
-  assert.match(text, /subscriptions started from the website or the official chats, which are paid through Stripe/);
-  const ios = visibleText(html.match(IOS_SECTION)?.[1] ?? "");
-  assert.ok(ios, "terms draft needs the proposed iPhone section");
+  assert.match(sectionAfter(html, "Subscriptions on the website or in a chat"), /These are paid through Stripe/);
+  const ios = sectionAfter(html, "Subscriptions in the iPhone app");
+  assert.ok(ios, "terms need the iPhone subscriptions section");
   for (const clause of [
-    /don't cover native app operations/,
-    /only if the iPhone app offers a subscription through Apple/,
-    /purchased through Apple/,
-    /renew automatically until you cancel/,
-    /manage or cancel it in your Apple account's subscription settings/,
-    /Refund requests for Apple purchases would go to Apple/,
+    /billed to your Apple Account and renews automatically until you cancel/,
+    /Manage or cancel it in your Apple Account's subscription settings/,
+    /Refund requests for Apple purchases go to Apple/,
     /Apple's standard end user license agreement/,
-    /read-only market limits above would also apply/,
+    /read-only market limits above apply to the app/,
   ]) {
     assert.match(ios, clause, `terms iPhone section is missing ${clause}`);
   }
-  assert.doesNotMatch(text, IOS_OVERCLAIMS, "no claim the app is approved or shipped");
+  assert.doesNotMatch(ios, /\$\d/, "no fixed iOS price");
+  assert.doesNotMatch(text, IOS_OVERCLAIMS, "no App Store availability claim");
+});
+
+test("every page has a no-JS mobile menu", () => {
+  const nav = readFileSync(join(landingDir, "assets", "navigation.css"), "utf8");
+  assert.match(nav, /@media\s*\(max-width:\s*759\.98px\)\s*\{[^}]*\.desktop-nav\s*\{\s*display:\s*none/, "desktop nav hides on small screens");
+  assert.match(nav, /\.mobile-nav\s*\{\s*display:\s*block/, "mobile menu shows on small screens");
+  assert.doesNotMatch(nav, /@import\b|url\(/i, "navigation.css loads nothing");
+
+  for (const page of SUBPAGES) {
+    const html = stripHtmlComments(readFileSync(pageHtmlPath(page), "utf8"));
+    const header = html.match(/<header class="site-header">[\s\S]*?<\/header>/)?.[0] ?? "";
+    assert.match(html, /<link rel="stylesheet" href="\/assets\/navigation\.css">/, `/${page}/ loads navigation.css`);
+    assert.match(header, /<nav class="[^"]*\bdesktop-nav\b[^"]*"/, `/${page}/ has a desktop nav`);
+    const menu = header.match(/<details class="mobile-nav">([\s\S]*?)<\/details>/)?.[1] ?? "";
+    assert.ok(menu, `/${page}/ has a <details> mobile menu`);
+    assert.match(menu, /<summary aria-label="Menu"><span class="burger" aria-hidden="true"><\/span><\/summary>/, `/${page}/ menu has a labeled toggle`);
+    const links = [...menu.matchAll(/<a\b[^>]*\shref="([^"]+)"/g)].map((m) => m[1]);
+    assert.deepEqual(links.filter((href) => href !== "/#start-chat"), SUBPAGE_MENU_LINKS, `/${page}/ menu destinations`);
+    assert.deepEqual([...menu.matchAll(/<a\b[^>]*\shref="([^"]+)"[^>]*\baria-current="page"/g)].map((m) => m[1]), [`/${page}/`], `/${page}/ marks itself current`);
+    assert.doesNotMatch(html, /<script\b/i, `/${page}/ menu works without JS`);
+  }
+
+  const home = stripHtmlComments(readFileSync(landingHtmlPath, "utf8"));
+  const menu = home.match(/<details class="menu">([\s\S]*?)<\/details>/)?.[1] ?? "";
+  assert.ok(menu, "homepage has a <details> mobile menu");
+  assert.match(menu, /<summary\b[^>]*aria-label="Menu"/);
+  const links = [...menu.matchAll(/<a\b[^>]*\shref="([^"]+)"/g)].map((m) => m[1]);
+  for (const href of ["/creators/", "/opensource/", "#start-chat"]) assert.ok(links.includes(href), `homepage menu links ${href}`);
+  assert.match(home, /@media \(min-width:960px\)\{(?:\s*[^{}]+\{[^{}]*\})*?\s*\.menu\{display:none\}/, "homepage menu hides on wide screens");
 });
 
 test("legal stylesheet is small, local and only references local fonts", () => {

@@ -1,0 +1,23 @@
+/* Shared mobile navigation for subpages. Native <details> menu below 760px, no JS. */
+.site-header{position:relative}
+.mobile-nav{display:none}
+.mobile-nav summary{display:flex;align-items:center;justify-content:center;width:44px;height:44px;border:1px solid var(--line-strong);border-radius:10px;color:var(--text);cursor:pointer;list-style:none}
+.mobile-nav summary::-webkit-details-marker{display:none}
+.mobile-nav summary:hover{border-color:var(--muted)}
+.burger,.burger::before,.burger::after{display:block;width:18px;height:2px;border-radius:2px;background:currentColor;transition:transform .15s ease,background-color .15s ease}
+.burger{position:relative}
+.burger::before,.burger::after{content:"";position:absolute;left:0}
+.burger::before{top:-6px}
+.burger::after{top:6px}
+.mobile-nav[open] .burger{background:transparent}
+.mobile-nav[open] .burger::before{transform:translateY(6px) rotate(45deg)}
+.mobile-nav[open] .burger::after{transform:translateY(-6px) rotate(-45deg)}
+.site-header .mobile-nav nav{position:absolute;top:100%;left:0;right:0;z-index:5;display:flex;flex-direction:column;gap:0;padding:.5rem 1.25rem 1.25rem;border-bottom:1px solid var(--line-strong);background:var(--bg-2)}
+.site-header .mobile-nav nav a:not(.btn){display:flex;align-items:center;min-height:48px;border-bottom:1px solid var(--line);color:var(--muted);font-size:1rem;font-weight:500;text-decoration:none}
+.site-header .mobile-nav nav a:not(.btn):hover,.site-header .mobile-nav nav a[aria-current="page"]{color:var(--text)}
+.site-header .mobile-nav nav .btn{margin-top:1rem;width:100%}
+@media (prefers-reduced-motion:reduce){.burger,.burger::before,.burger::after{transition:none}}
+@media (max-width:759.98px){
+  .site-header .desktop-nav{display:none}
+  .mobile-nav{display:block}
+}

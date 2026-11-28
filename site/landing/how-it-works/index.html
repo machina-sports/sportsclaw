@@ -5,14 +5,15 @@
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>How SportsClaw works · Your first question in Telegram or WhatsApp</title>
-<meta name="description" content="What to ask SportsClaw first, a historical NBA example with its named source, what the chat remembers, and why there's no account to sync.">
+<meta name="description" content="What to ask SportsClaw first, a sourced NBA score brief, what the chat remembers, and why there's no account to sync.">
 <link rel="canonical" href="https://sportsclaw.gg/how-it-works/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="SportsClaw">
 <meta property="og:url" content="https://sportsclaw.gg/how-it-works/">
 <meta property="og:title" content="How SportsClaw works">
-<meta property="og:description" content="What to ask first, a historical NBA example with its named source, and what the chat remembers.">
+<meta property="og:description" content="What to ask first, a sourced NBA score brief, and what the chat remembers.">
 <meta name="twitter:card" content="summary">
+<link rel="stylesheet" href="/assets/navigation.css">
 <style>
 @font-face{font-family:"Geist";src:url(/assets/fonts/geist-400-800.woff2) format("woff2");font-weight:400 800;font-style:normal;font-display:swap}
 @font-face{font-family:"Geist Mono";src:url(/assets/fonts/geist-mono-400-600.woff2) format("woff2");font-weight:400 600;font-style:normal;font-display:swap}
@@ -77,9 +78,20 @@ h2::before{content:"";display:block;width:20px;height:2px;margin-bottom:1rem;bac
 .example>*{padding:1rem 1.2rem}
 .example>*+*{border-top:1px solid var(--line)}
 .label{font-family:var(--font-mono);font-size:.75rem;color:var(--accent-text)}
-.example dt{font-family:var(--font-mono);font-size:.75rem;color:var(--muted)}
-.example dd{margin-top:.25rem}
-.example dd+dt{margin-top:.9rem}
+.brief-head{display:grid;gap:.35rem}
+.score{display:flex;flex-wrap:wrap;gap:.2rem 1.25rem;font-size:clamp(1.5rem,3.6vw,2rem);font-weight:700;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+.score span+span{color:var(--muted)}
+.final-tag{font-family:var(--font-mono);font-size:.75rem;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+.example .stats{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.stats caption{padding-bottom:.6rem;text-align:left;font-family:var(--font-mono);font-size:.75rem;color:var(--muted)}
+.stats th,.stats td{padding:.55rem 0;border-bottom:1px solid var(--line);text-align:right;font-weight:500}
+.stats th:first-child{text-align:left}
+.stats thead th{font-family:var(--font-mono);font-size:.75rem;color:var(--muted)}
+.stats tbody th{color:var(--muted)}
+.stats td:nth-child(2){color:var(--text);font-weight:700}
+.stats td{width:5.5rem}
+.next{color:var(--muted)}
+.next strong{color:var(--text)}
 .source{font-size:.9375rem;color:var(--muted);background:var(--bg-2);border-radius:0 0 13px 13px}
 .source strong{color:var(--text)}
 .entry{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));gap:.6rem;width:100%;max-width:26rem}
@@ -124,10 +136,22 @@ h2::before{content:"";display:block;width:20px;height:2px;margin-bottom:1rem;bac
       </svg>
       <strong>sportsclaw</strong>
     </a>
-    <nav class="header-actions" aria-label="Site">
+    <nav class="header-actions desktop-nav" aria-label="Site">
       <a href="/">Home</a>
       <a class="btn" href="/#start-chat">Chat for free</a>
     </nav>
+    <details class="mobile-nav">
+      <summary aria-label="Menu"><span class="burger" aria-hidden="true"></span></summary>
+      <nav aria-label="Site menu">
+        <a href="/">Home</a>
+        <a href="/how-it-works/" aria-current="page">How it works</a>
+        <a href="/creators/">For Creators</a>
+        <a href="/opensource/">Open source</a>
+        <a href="/privacy/">Privacy</a>
+        <a href="/terms/">Terms</a>
+        <a class="btn" href="/#start-chat">Chat for free</a>
+      </nav>
+    </details>
   </div>
 </header>
 
@@ -143,7 +167,7 @@ h2::before{content:"";display:block;width:20px;height:2px;margin-bottom:1rem;bac
   <section id="first-question" aria-labelledby="first-question-title">
     <div class="wrap">
       <h2 id="first-question-title">A good first question</h2>
-      <p class="section-lede">Start with a game you care about. Any of these works as a first message; copy one into your chat.</p>
+      <p class="section-lede">Start with a game you care about.</p>
       <ul class="prompts" role="list">
         <li><span>After a game</span><q>What changed in my team's last game? Ask me which team first.</q></li>
         <li><span>Before a game</span><q>What's the key matchup in my team's next game, and what would change it?</q></li>
@@ -154,19 +178,26 @@ h2::before{content:"";display:block;width:20px;height:2px;margin-bottom:1rem;bac
 
   <section id="historical-example" aria-labelledby="historical-example-title">
     <div class="wrap">
-      <h2 id="historical-example-title">A historical example</h2>
-      <p class="section-lede">This is an editorial example written from a published game recap. It isn't a captured SportsClaw chat, and it isn't a live demo. It shows the shape of the conversation: the result first, then a follow-up about what changed.</p>
-      <article class="example" aria-label="Historical example, NBA, May 31, 2025">
-        <p class="label">Historical example · editorial, not an actual chat</p>
-        <dl>
-          <dt>Game</dt>
-          <dd>NBA, Knicks vs. Pacers, Game 6 · <time datetime="2025-05-31">May 31, 2025</time></dd>
-          <dt>First question: who won?</dt>
-          <dd>Pacers 125, Knicks 108.</dd>
-          <dt>Follow-up: what changed?</dt>
-          <dd>Two gaps stand out in the recap: points off turnovers, Pacers 34–13, and fast-break points, Pacers 25–10. The recap numbers alone don't say why; that's the next question to ask.</dd>
-        </dl>
-        <p class="source"><strong>Source:</strong> NBA.com,<a href="https://www.nba.com/news/nightly-pulse-knicks-vs-pacers-game-6" rel="noopener noreferrer">Nightly Pulse: Knicks vs. Pacers Game 6</a>. Figures as published there; check the source for full context.</p>
+      <h2 id="historical-example-title">Score first. Then the numbers that moved it.</h2>
+      <p class="section-lede">A good answer gives the result, then the stats that explain it. Here is that brief for one NBA game, built from a published recap.</p>
+      <article class="example" aria-labelledby="brief-title">
+        <header class="brief-head">
+          <p class="label">NBA · Game 6 · <time datetime="2025-05-31">May 31, 2025</time></p>
+          <h3 id="brief-title" class="score"><span>Pacers 125</span><span>Knicks 108</span></h3>
+          <p class="final-tag">Final</p>
+        </header>
+        <table class="stats">
+          <caption>Where the margin came from</caption>
+          <thead>
+            <tr><th scope="col">Stat</th><th scope="col">Pacers</th><th scope="col">Knicks</th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Points off turnovers</th><td>34</td><td>13</td></tr>
+            <tr><th scope="row">Fast-break points</th><td>25</td><td>10</td></tr>
+          </tbody>
+        </table>
+        <p class="next"><strong>Next question:</strong> what caused the turnovers? The recap numbers show the gap, not the reason.</p>
+        <p class="source"><strong>Source:</strong> NBA.com, <a href="https://www.nba.com/news/nightly-pulse-knicks-vs-pacers-game-6" rel="noopener noreferrer">Nightly Pulse: Knicks vs. Pacers Game 6</a>. Figures as published there.</p>
       </article>
     </div>
   </section>
