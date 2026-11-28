@@ -1638,3 +1638,174 @@ describe("engine wiring", () => {
     assert.deepEqual(engine._runToolResults, []);
   });
 });
+
+describe("media story tools: a job runs after other jobs (after, fromJob)", () => {
+  const KINDS = [...APPROVED, "prep-index", "prep-track"];
+  function newPrep(workspaceDir) {
+    const prep = new MediaPrep({ config: { workspaceDir }, inference: INFERENCE, env: process.env });
+    disposers.push(() => prep.close());
+    return prep;
+  }
+  async function opened(over = {}) {
+    const workspaceDir = over.workspaceDir ?? newWorkspace();
+    const prep = over.prep ?? newPrep(workspaceDir);
+    const run = await make({ workspaceDir, prep, kinds: KINDS, ...over });
+    const src = ok(await run.call("media_source_open", { path: "media/game.mp4" }));
+    return { ...run, prep, src };
+  }
+  const index = (call, src, input = {}) =>
+    call("media_job_start", { skill: SKILL, kind: "prep-index", input: { events: EVENTS, ...input }, sourceArtifactId: src.sourceArtifactId });
+  const track = (call, src, input) => call("media_job_start", { skill: SKILL, kind: "prep-track", input, sourceArtifactId: src.sourceArtifactId });
+  const statusFile = (workspaceDir, jobId) => JSON.parse(readFileSync(join(workspaceDir, "jobs", jobId, "status.json"), "utf8"));
+
+  it("index -> track -> hand-off started in one go: each waits queued, then runs on its parent's artifact; steps and manifest record after", async () => {
+    const { call, media, src } = await opened();
+    const p1 = ok(await index(call, src, { sleep: 1 }));
+    const p2 = ok(await track(call, src, { index: { fromJob: p1.jobId } }));
+    assert.deepEqual([p2.state, p2.prep, p2.after, p2.waitingFor], ["queued", true, [p1.jobId], [p1.jobId]]);
+    const h = ok(await call("media_job_start", { skill: SKILL, kind: "hand-off", input: { tracks: { fromJob: p2.jobId } } }));
+    assert.equal(h.state, "queued");
+    const q = ok(await call("media_job_status", { jobId: h.jobId }));
+    assert.deepEqual([q.state, q.after, q.waitingFor], ["queued", [p2.jobId], [p2.jobId]]);
+
+    const done = ok(await call("media_job_status", { jobId: h.jobId, waitSec: 30 }));
+    assert.equal(done.state, "succeeded", done.error);
+    const s1 = ok(await call("media_job_status", { jobId: p1.jobId }));
+    const s2 = ok(await call("media_job_status", { jobId: p2.jobId }));
+    const indexId = s1.artifacts.find((a) => a.kind === "event-index").artifactId;
+    const tracksId = s2.artifacts[0].artifactId;
+    assert.deepEqual(Object.keys(s2.facts.artifacts), [indexId], "track got the index its parent made");
+    assert.equal(s2.facts.artifacts[indexId].kind, "event-index");
+    assert.deepEqual(Object.keys(done.facts.artifacts), [tracksId], "hand-off got the tracks its parent made");
+    assert.deepEqual(s2.after, [p1.jobId]);
+    assert.equal("waitingFor" in s2, false);
+
+    const starts = media.steps.filter((s) => s.tool === "media_job_start");
+    assert.deepEqual(starts.map((s) => s.after), [undefined, [p1.jobId], [p2.jobId]]);
+    assert.deepEqual(starts[1].input.input, { index: { fromJob: p1.jobId } });
+    const recorded = buildRunManifest({
+      sportsclawVersion: "test", provider: "openai", model: "m", sampling: {}, maxOutputTokens: 1, maxTurns: 1, thinkingBudget: 0, env: {},
+      trace: { offeredTools: [], toolSurfaceSha256: "x", providerWarnings: [], parallelAgents: false, mediaSteps: media.steps },
+    }).run.media_steps.filter((s) => s.tool === "media_job_start");
+    assert.deepEqual(recorded.map((s) => s.after), [undefined, [p1.jobId], [p2.jobId]]);
+  });
+
+  it("a parent that fails fails its dependents with dependency_failed naming it, down the chain, with status.json", async () => {
+    const { call, src, workspaceDir } = await opened();
+    const p1 = ok(await index(call, src));
+    const p2 = ok(await track(call, src, { index: { fromJob: p1.jobId }, fail: 1 }));
+    const h = ok(await call("media_job_start", { skill: SKILL, kind: "hand-off", input: { tracks: { fromJob: p2.jobId } } }));
+    const st = ok(await call("media_job_status", { jobId: h.jobId, waitSec: 30 }));
+    assert.equal(st.state, "failed");
+    assert.match(st.error, new RegExp(`^dependency_failed: job ${p2.jobId} failed \\(exit_code\\)`));
+    const file = statusFile(workspaceDir, h.jobId);
+    assert.deepEqual([file.state, file.errorCode], ["failed", "dependency_failed"]);
+    assert.match(file.error, new RegExp(p2.jobId));
+    // Once the parent has failed, a new dependent is refused at start.
+    refused(await call("media_job_start", { skill: SKILL, kind: "hand-off", input: { tracks: { fromJob: p2.jobId } } }), "dependency_failed");
+  });
+
+  it("a cancelled parent fails its dependent; a cancelled queued job ends canceled and never starts", async () => {
+    const { call, src, workspaceDir } = await opened();
+    const p1 = ok(await index(call, src, { sleep: 30 }));
+    const p2 = ok(await track(call, src, { index: { fromJob: p1.jobId } }));
+    const p3 = ok(await track(call, src, { index: { fromJob: p1.jobId } }));
+    const c3 = ok(await call("media_job_cancel", { jobId: p3.jobId }));
+    assert.equal(c3.state, "canceled");
+    assert.deepEqual([statusFile(workspaceDir, p3.jobId).state, statusFile(workspaceDir, p3.jobId).errorCode], ["canceled", "canceled"]);
+    ok(await call("media_job_cancel", { jobId: p1.jobId }));
+    const st = ok(await call("media_job_status", { jobId: p2.jobId, waitSec: 30 }));
+    assert.equal(st.state, "failed");
+    assert.match(st.error, new RegExp(`^dependency_failed: job ${p1.jobId} canceled`));
+    assert.equal(existsSync(join(workspaceDir, "jobs", p3.jobId, "out")), false, "the cancelled job never ran");
+  });
+
+  it("refused at start: unknown parent, a kind the parent does not make, another source, another workspace, bad input", async () => {
+    const { call, src, workspaceDir } = await opened();
+    const p1 = ok(await index(call, src, { sleep: 5 }));
+    // A job can only name jobs already started, so no chain can loop back on itself.
+    refused(await track(call, src, { index: { fromJob: "job_0000000000000000" } }), "dependency_unknown");
+    refused(await call("media_job_start", { skill: SKILL, kind: "hand-off", input: {}, after: ["job_1234567890abcdef"] }), "dependency_unknown");
+    // hand-off's "tracks" takes subject-tracks; prep-index makes event-index and metadata.
+    const kind = await call("media_job_start", { skill: SKILL, kind: "hand-off", input: { tracks: { fromJob: p1.jobId } } });
+    refused(kind, "dependency_kind");
+    assert.match(kind.message, /subject-tracks/);
+    // A second video in the workspace is another source.
+    writeFileSync(join(workspaceDir, "media", "other.mp4"), "other bytes");
+    const other = ok(await call("media_source_open", { path: "media/other.mp4" }));
+    refused(await track(call, other, { index: { fromJob: p1.jobId } }), "dependency_source");
+    // Input checks run now, with the placeholder standing in for an id.
+    refused(await track(call, src, { index: { fromJob: p1.jobId }, sleep: "long" }), "invalid_input");
+    refused(await track(call, src, { index: { fromJob: 7 } }), "invalid_input");
+    refused(await call("media_job_start", { skill: SKILL, kind: "hand-off", input: {}, after: "job_x" }), "invalid_input");
+    // A prep job of an engine whose workspace is another one.
+    const elsewhere = newWorkspace();
+    const prep2 = newPrep(elsewhere);
+    const run2 = await make({ workspaceDir: elsewhere, prep: prep2, kinds: KINDS });
+    const src2 = ok(await run2.call("media_source_open", { path: "media/game.mp4" }));
+    const far = ok(await index(run2.call, src2, { sleep: 5 }));
+    const mixed = await make({ workspaceDir, prep: prep2, kinds: KINDS });
+    const src3 = ok(await mixed.call("media_source_open", { path: "media/game.mp4" }));
+    refused(await track(mixed.call, src3, { index: { fromJob: far.jobId } }), "dependency_workspace");
+  });
+
+  it("parents already done: the job starts at once with their artifacts; one with no artifact of the kind -> dependency_output", async () => {
+    const { call, src } = await opened();
+    const p1 = ok(await index(call, src));
+    assert.equal(ok(await call("media_job_status", { jobId: p1.jobId, waitSec: 30 })).state, "succeeded");
+    const p2 = ok(await track(call, src, { index: { fromJob: p1.jobId } }));
+    assert.equal(p2.state, "running");
+    assert.deepEqual(p2.after, [p1.jobId]);
+    assert.equal(ok(await call("media_job_status", { jobId: p2.jobId, waitSec: 30 })).state, "succeeded");
+    // prep-index without mode "metadata" makes no metadata.
+    refused(await call("media_job_start", { skill: SKILL, kind: "hand-off", input: { meta: { fromJob: p1.jobId } } }), "dependency_output");
+    // Queued, the same mistake fails the job when its parent is done; two tracks are as bad as none.
+    const p3 = ok(await track(call, src, { index: { fromJob: p1.jobId }, mode: "twice", sleep: 1 }));
+    const h = ok(await call("media_job_start", { skill: SKILL, kind: "hand-off", input: { tracks: { fromJob: p3.jobId } } }));
+    const st = ok(await call("media_job_status", { jobId: h.jobId, waitSec: 30 }));
+    assert.equal(st.state, "failed");
+    assert.match(st.error, /^dependency_output: Job job_[0-9a-f]+ made 2 subject-tracks artifacts/);
+  });
+
+  it("approval is checked when a queued job starts: a bundle changed meanwhile -> bundle_changed, nothing runs", async () => {
+    const copy = join(tmp, `packs-${n++}`, SKILL);
+    cpSync(pack, copy, { recursive: true });
+    const { call, src } = await opened({ guides: [{ id: SKILL, name: SKILL, description: "", body: "", dir: copy }] });
+    const p1 = ok(await index(call, src, { sleep: 1 }));
+    const p2 = ok(await track(call, src, { index: { fromJob: p1.jobId } }));
+    appendFileSync(join(copy, "scripts", "track.py"), "\n# changed\n");
+    const st = ok(await call("media_job_status", { jobId: p2.jobId, waitSec: 30 }));
+    assert.equal(st.state, "failed");
+    assert.match(st.error, /^bundle_changed: /);
+  });
+
+  it("queued prep jobs outlive their run; a queued non-prep job is cancelled with it; closing the prep jobs cancels a queued one", async () => {
+    const workspaceDir = newWorkspace();
+    const prep = newPrep(workspaceDir);
+    const run1 = await opened({ workspaceDir, prep });
+    const p1 = ok(await index(run1.call, run1.src, { sleep: 1 }));
+    const p2 = ok(await track(run1.call, run1.src, { index: { fromJob: p1.jobId } }));
+    const h = ok(await run1.call("media_job_start", { skill: SKILL, kind: "hand-off", input: { tracks: { fromJob: p2.jobId } } }));
+    await run1.media.dispose();
+    assert.equal(ok(await run1.call("media_job_status", { jobId: h.jobId })).state, "canceled");
+    const run2 = await make({ workspaceDir, prep, kinds: KINDS });
+    const st = ok(await run2.call("media_job_status", { jobId: p2.jobId, waitSec: 30 }));
+    assert.equal(st.state, "succeeded", st.error);
+    const again = ok(await run2.call("media_source_open", { path: "media/game.mp4" }));
+    assert.ok(again.shared.some((a) => a.artifactId === st.artifacts[0].artifactId), "the tracks are shared for the source");
+
+    const slow = ok(await index(run2.call, again, { sleep: 30 }));
+    const waiting = ok(await track(run2.call, again, { index: { fromJob: slow.jobId } }));
+    await prep.close();
+    assert.equal(ok(await run2.call("media_job_status", { jobId: waiting.jobId })).state, "canceled");
+    assert.equal(statusFile(workspaceDir, waiting.jobId).state, "canceled");
+  });
+
+  it("a queued prep job holds one of the 4 prep places (prep_busy)", async () => {
+    const { call, src, prep } = await opened();
+    const p1 = ok(await index(call, src, { sleep: 30 }));
+    for (let i = 0; i < 3; i++) ok(await track(call, src, { index: { fromJob: p1.jobId } }));
+    refused(await track(call, src, { index: { fromJob: p1.jobId } }), "prep_busy");
+    await prep.close();
+  });
+});

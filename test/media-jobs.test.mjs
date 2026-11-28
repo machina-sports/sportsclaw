@@ -365,3 +365,72 @@ describe("LocalJobRunner", () => {
     assert.deepEqual(readdirSync(SEAL_TMP).filter((f) => f.startsWith("sportsclaw-bundle-")), []);
   });
 });
+
+describe("LocalJobRunner.startAfter", () => {
+  const req = (kind, input = {}) => ({ decl: A.decl(kind), skillDir: pack, bundleSha256: A.sha, input });
+  const ended = (runner) => async (id) => {
+    await runner.ended(id);
+    return runner.status(id);
+  };
+
+  it("queued until its parent succeeds, then prepare gets the parent's record and the job runs; status reports after", async () => {
+    const { runner } = setup();
+    const parent = await runner.start(req("ok-job", { text: "x" }));
+    let seen;
+    const rec = runner.startAfter({
+      skill: SKILL, kind: "ok-job", after: [parent.jobId], parentEnded: ended(runner),
+      prepare: async (parents) => {
+        seen = parents.get(parent.jobId);
+        return req("ok-job", { text: seen.artifacts[0].id });
+      },
+    });
+    assert.deepEqual([rec.state, rec.after, rec.waitingFor], ["queued", [parent.jobId], [parent.jobId]]);
+    const done = await runner.status(rec.jobId, { waitSec: 30 });
+    assert.equal(done.state, "succeeded", done.error);
+    assert.equal(seen.state, "succeeded");
+    assert.deepEqual(done.after, [parent.jobId]);
+    assert.equal(done.jobId, rec.jobId, "the queued id is the job's id");
+  });
+
+  it("a parent past its time limit fails the job with dependency_failed (time_limit); prepare never runs", async () => {
+    const { runner, workspaceDir } = setup();
+    const parent = await runner.start(req("slow-job"));
+    let prepared = false;
+    const rec = runner.startAfter({
+      skill: SKILL, kind: "ok-job", after: [parent.jobId], parentEnded: ended(runner),
+      prepare: async () => { prepared = true; return req("ok-job", { text: "x" }); },
+    });
+    const done = await runner.status(rec.jobId, { waitSec: 30 });
+    assert.equal(done.state, "failed");
+    assert.match(done.error, new RegExp(`^dependency_failed: job ${parent.jobId} failed \\(time_limit\\)`));
+    assert.equal(prepared, false);
+    const file = JSON.parse(readFileSync(join(workspaceDir, "jobs", rec.jobId, "status.json"), "utf8"));
+    assert.deepEqual([file.state, file.errorCode], ["failed", "dependency_failed"]);
+  });
+
+  it("a prepare that throws fails the job with the thrown code; a refused start inside it (invalid_input) too", async () => {
+    const { runner } = setup();
+    const parent = await runner.start(req("ok-job", { text: "x" }));
+    const thrown = runner.startAfter({
+      skill: SKILL, kind: "ok-job", after: [parent.jobId], parentEnded: ended(runner),
+      prepare: async () => { throw Object.assign(new Error("its file changed"), { code: "artifact_changed" }); },
+    });
+    assert.match((await runner.status(thrown.jobId, { waitSec: 30 })).error, /^artifact_changed: its file changed/);
+    const bad = runner.startAfter({
+      skill: SKILL, kind: "ok-job", after: [parent.jobId], parentEnded: ended(runner),
+      prepare: async () => req("ok-job", { text: 5 }),
+    });
+    assert.match((await runner.status(bad.jobId, { waitSec: 30 })).error, /^invalid_input: /);
+  });
+
+  it("a queued job counts against maxJobsPerRun when it is queued", async () => {
+    const { runner } = setup({ maxJobsPerRun: 2 });
+    const parent = await runner.start(req("slow-job"));
+    runner.startAfter({ skill: SKILL, kind: "ok-job", after: [parent.jobId], parentEnded: ended(runner), prepare: async () => req("ok-job", { text: "x" }) });
+    assert.throws(
+      () => runner.startAfter({ skill: SKILL, kind: "ok-job", after: [parent.jobId], parentEnded: ended(runner), prepare: async () => req("ok-job", { text: "x" }) }),
+      (err) => err.code === "job_budget",
+    );
+    await runner.cancel(parent.jobId);
+  });
+});

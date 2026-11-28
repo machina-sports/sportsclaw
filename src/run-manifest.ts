@@ -178,6 +178,8 @@ export interface MediaStepRecord {
   tool: string;
   artifactIds: string[];
   jobId?: string;
+  /** media_job_start: the jobs the started job runs after. */
+  after?: string[];
   /** story_check_lines: the checker that ran ("<skill>/check-lines" or "built-in"). */
   checker?: string;
   /** The error_code of a refused call; absent when it succeeded. */
@@ -340,6 +342,7 @@ export function buildRunManifest(input: BuildRunManifestInput): RunManifest {
                 tool: s.tool,
                 artifactIds: [...s.artifactIds],
                 ...(s.jobId !== undefined ? { jobId: s.jobId } : {}),
+                ...(s.after !== undefined ? { after: [...s.after] } : {}),
                 ...(s.checker !== undefined ? { checker: s.checker } : {}),
                 ...(s.refused !== undefined ? { refused: s.refused } : {}),
                 ...(s.output !== undefined ? { output: structuredClone(s.output) } : {}),

@@ -63,6 +63,13 @@
  *     them, and media_job_status / media_job_cancel take a prep job's id from any run on that engine. A run
  *     may start config.maxJobsPerRun prep jobs, besides its own jobs. Without ctx.prep the tools keep their
  *     own MediaPrep and dispose closes it.
+ *   - Chained jobs: in media_job_start's input, `{ "fromJob": "<jobId>" }` where an x-artifact-kind property expects
+ *     an id stands for the one artifact of that kind the job will make; `after` names more jobs to wait for. Every
+ *     check that needs no parent artifact runs at the call (dependency_* codes, inputSchema with a stand-in id,
+ *     source, rights, budgets); the job is queued (startAfter) and, once its parents have succeeded, built by the
+ *     same requestFor a direct start uses, so artifact, source, rights and bundle checks are the same. Parents
+ *     must already exist, so no cycle can be written. A prep kind queues on ctx.prep (outlives the run), any
+ *     other kind on this run's runner (cancelled by dispose).
  */
 
 import { createHash, randomBytes } from "node:crypto";
@@ -79,7 +86,7 @@ import type { HostToolDef, RunToolResult, SkillGuide } from "../types.js";
 import { ArtifactError, ArtifactStore, hashFile } from "./artifacts.js";
 import { approvedJobBundles, type ApprovedBundle, type JobKindDecl } from "./bundle.js";
 import { DEFAULT_FIND_LIMIT, MAX_FIND_LIMIT, findEvents, matchEvents, type EventIndex, type IndexedEvent } from "./event-index.js";
-import { DEFAULT_MAX_JOBS_PER_RUN, JobError, LocalJobRunner, rightsCleared, type JobArtifactRef, type JobRecord, type JobRunner } from "./jobs.js";
+import { DEFAULT_MAX_JOBS_PER_RUN, JobError, LocalJobRunner, inputErrors, rightsCleared, type JobArtifactRef, type JobRecord, type JobRunner } from "./jobs.js";
 import { LinesError, checkLines, collectFacts, draftLines, jobLineChecker, type CheckedLine, type DraftLine, type Fact, type LineChecker } from "./lines.js";
 import { MediaPrep, type PrepSink } from "./prep.js";
 import { renderPlain } from "./render-plain.js";
@@ -110,6 +117,8 @@ export interface MediaStep {
   /** Empty for a refused step. */
   artifactIds: string[];
   jobId?: string;
+  /** media_job_start: the jobs the started job runs after (its `after` and the jobs its placeholders name). */
+  after?: string[];
   /** story_check_lines: the checker that ran, "<skill>/check-lines" or "built-in". */
   checker?: string;
   /** The error_code the call returned (e.g. job_budget, bundle_changed); absent when the call succeeded. */
@@ -236,6 +245,35 @@ function refuse(code: string, message: string): never {
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === "object" && !Array.isArray(v);
+}
+
+/** Most jobs one job may run after. */
+export const MAX_AFTER = 8;
+
+/** `{ "fromJob": "<jobId>" }`, written where an artifact id is expected: the artifact of that kind the job will make. */
+function placeholderJob(v: unknown): string | undefined {
+  return isPlainObject(v) && Object.keys(v).length === 1 && typeof v.fromJob === "string" && v.fromJob !== "" ? v.fromJob.slice(0, 100) : undefined;
+}
+
+/**
+ * A copy of `input` with each placeholder in an x-artifact-kind property (the value, or an element of a list)
+ * replaced by `fn(jobId, kind, key)`. Placeholders anywhere else are left as they are (plain input).
+ */
+function withPlaceholders(decl: JobKindDecl, input: Record<string, unknown>, fn: (jobId: string, kind: ArtifactKind, key: string) => string): Record<string, unknown> {
+  const props = isPlainObject(decl.inputSchema.properties) ? decl.inputSchema.properties : {};
+  const out = { ...input };
+  for (const [key, prop] of Object.entries(props)) {
+    if (!isPlainObject(prop) || !Object.hasOwn(input, key)) continue;
+    const kind = prop["x-artifact-kind"];
+    if (typeof kind !== "string" || !(ARTIFACT_KINDS as readonly string[]).includes(kind)) continue;
+    const swap = (x: unknown) => {
+      const jobId = placeholderJob(x);
+      return jobId === undefined ? x : fn(jobId, kind as ArtifactKind, key);
+    };
+    const v = input[key];
+    out[key] = Array.isArray(v) ? v.map(swap) : swap(v);
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -405,8 +443,14 @@ const SCHEMAS: Record<MediaToolName, Record<string, unknown>> = {
     properties: {
       skill: { type: "string" },
       kind: { type: "string" },
-      input: { type: "object", description: "The job's input, as its skill's jobs.json schema describes." },
+      input: {
+        type: "object",
+        description:
+          "The job's input, as its skill's jobs.json schema describes. Where it takes an artifact id, " +
+          '{ "fromJob": "<jobId>" } stands for the artifact of that kind the job will make.',
+      },
       sourceArtifactId: ID,
+      after: { ...IDS, description: "Job ids this job must run after, besides those its fromJob placeholders name." },
     },
     required: ["skill", "kind", "input"],
   },
@@ -502,8 +546,12 @@ function descriptionsFor(kinds: JobKindDecl[], guideSkills: string[]): Record<Me
     : "none";
   return {
     media_source_open: "Open a video in the media workspace as this run's source. Returns its artifact id, duration and the artifacts already prepared for it.",
-    media_job_start: `Start an approved media job. Approved kinds: ${list}.`,
-    media_job_status: "A job's state; when it is done, its artifact ids and facts.",
+    media_job_start:
+      "Start an approved media job. To chain jobs, start them all now: in a later job's input put " +
+      '{ "fromJob": "<earlier jobId>" } where the earlier job\'s artifact id goes. The job is queued until the jobs it ' +
+      "names succeed, then started with their artifacts; if one fails, it fails with dependency_failed. " +
+      `Approved kinds: ${list}.`,
+    media_job_status: "A job's state (queued jobs list the jobs they wait for in waitingFor); when it is done, its artifact ids and facts.",
     media_job_cancel: "Cancel a running job.",
     media_find_events:
       "Search an event-index artifact for plays. Returns eventId, period, clock, label, people, type, and where the play is in the " +
@@ -545,7 +593,7 @@ interface Approved {
   decl: JobKindDecl;
 }
 
-type StepResult = { result: Record<string, unknown>; artifactIds: string[]; jobId?: string; checker?: string; output?: unknown };
+type StepResult = { result: Record<string, unknown>; artifactIds: string[]; jobId?: string; after?: string[]; checker?: string; output?: unknown };
 
 export async function createMediaTools(ctx: MediaToolsContext): Promise<{
   tools: Record<MediaToolName, HostToolDef>;
@@ -726,6 +774,8 @@ export async function createMediaTools(ctx: MediaToolsContext): Promise<{
       facts: facts(rec.facts),
       ...(rec.rightsCheck ? { rightsCheck: rec.rightsCheck } : {}),
       ...(rec.rights ? { rights: rec.rights } : {}),
+      ...(rec.after ? { after: rec.after } : {}),
+      ...(rec.waitingFor ? { waitingFor: rec.waitingFor } : {}),
     };
     if (truncated) view.truncated = true;
     return view;
@@ -744,9 +794,10 @@ export async function createMediaTools(ctx: MediaToolsContext): Promise<{
       if (kind === "source" && !decl.readsSource) refuse("invalid_input", "Only a job kind that reads the source may take a source artifact.");
       if (!Object.hasOwn(input, key)) continue;
       const v = input[key];
-      const ids = typeof v === "string" ? [v] : Array.isArray(v) && v.every((s) => typeof s === "string") ? (v as string[]) : undefined;
-      if (!ids) refuse("invalid_input", `"${key}" must hold ${kind} artifact id(s).`);
-      for (const id of ids) {
+      // A placeholder ({ fromJob }) is checked when its job is done, as the id it stands for.
+      const ids = (Array.isArray(v) ? v : [v]).filter((x) => placeholderJob(x) === undefined);
+      if (!ids.every((x) => typeof x === "string")) refuse("invalid_input", `"${key}" must hold ${kind} artifact id(s).`);
+      for (const id of ids as string[]) {
         const a = await need(id, kind as ArtifactKind, sourceSha);
         // One source per job: its clearance (authorize) is for sourceArtifactId's bytes only.
         if (kind === "source" && (sourceSha === undefined || a.sha256 !== sourceSha)) {
@@ -756,6 +807,45 @@ export async function createMediaTools(ctx: MediaToolsContext): Promise<{
       }
     }
     return out;
+  }
+
+  /** The start request for a job, after every check a direct media_job_start makes (artifact ids, source, rights). */
+  async function requestFor(approved: Approved, input: Record<string, unknown>, sourceArtifactId: unknown): Promise<Parameters<JobRunner["start"]>[0]> {
+    const { bundle, decl } = approved;
+    const source = sourceArtifactId === undefined ? undefined : await needSource(sourceArtifactId);
+    const artifacts = await artifactInputs(decl, input, source?.artifact.sha256);
+    if (decl.readsSource && !source) refuse("source_required", "This job kind reads the source: give sourceArtifactId.");
+    const rights = decl.readsSource && source ? authorize(source.artifact.sha256).rights : undefined;
+    return {
+      decl,
+      skillDir: bundle.skillDir,
+      bundleSha256: bundle.bundleSha256,
+      input,
+      ...(decl.readsSource && source
+        ? { source: { path: source.artifact.path, sha256: source.artifact.sha256, ...(rights ? { rights } : {}) } }
+        : {}),
+      artifacts,
+    };
+  }
+
+  function prepBudget(): void {
+    const maxJobs = config.maxJobsPerRun ?? DEFAULT_MAX_JOBS_PER_RUN;
+    if (prepStarted >= maxJobs) refuse("job_budget", `This run already started its ${maxJobs} prep jobs.`);
+  }
+
+  /** Starts a job now, on the prep runner for a prep kind, else on this run's. */
+  async function startNow(approved: Approved, input: Record<string, unknown>, sourceArtifactId: unknown, after?: string[]): Promise<StepResult> {
+    const req = await requestFor(approved, input, sourceArtifactId);
+    const extra = after ? { after } : {};
+    if (approved.decl.prep) {
+      prepBudget();
+      const rec = await prep.start(req, prepSink);
+      prepStarted++;
+      return { result: { jobId: rec.jobId, state: rec.state, prep: true, ...extra }, artifactIds: [], jobId: rec.jobId, ...extra };
+    }
+    const rec = await runner.start(req);
+    jobs.set(rec.jobId, approved);
+    return { result: { jobId: rec.jobId, state: rec.state, ...extra }, artifactIds: [], jobId: rec.jobId, ...extra };
   }
 
   /** A job of this run, or a prep job on this engine (any run's). */
@@ -916,33 +1006,85 @@ export async function createMediaTools(ctx: MediaToolsContext): Promise<{
       const approved = kinds.get(`${skill}/${kind}`);
       if (!approved) refuse("unknown_kind", `No approved job kind ${skill}/${kind}.`);
       if (!isPlainObject(a.input)) refuse("invalid_input", "input must be an object.");
-      const { bundle, decl } = approved;
+      const input = a.input;
+      const { decl } = approved;
       // A renderer draws captions: it runs only through story_render, on a timeline the engine resolved.
       if (decl.produces.includes("video")) refuse("renderer_only", `${skill}/${kind} is a renderer; run it with story_render.`);
+      const after = a.after === undefined ? [] : strList(a, "after", MAX_AFTER);
+      const uses: { jobId: string; kind: ArtifactKind; key: string }[] = [];
+      withPlaceholders(decl, input, (jobId, k, key) => {
+        uses.push({ jobId, kind: k, key });
+        return jobId;
+      });
+      const deps = [...new Set([...after, ...uses.map((u) => u.jobId)])];
+      if (deps.length === 0) return startNow(approved, input, a.sourceArtifactId);
+      if (deps.length > MAX_AFTER) refuse("invalid_input", `A job may run after at most ${MAX_AFTER} jobs.`);
+
+      // Every check that does not need the parents' artifacts runs now, so a mistake is refused here, not later.
       const source = a.sourceArtifactId === undefined ? undefined : await needSource(a.sourceArtifactId);
-      const artifacts = await artifactInputs(decl, a.input, source?.artifact.sha256);
-      if (decl.readsSource && !source) refuse("source_required", "This job kind reads the source: give sourceArtifactId.");
-      const rights = decl.readsSource && source ? authorize(source.artifact.sha256).rights : undefined;
-      const req = {
-        decl,
-        skillDir: bundle.skillDir,
-        bundleSha256: bundle.bundleSha256,
-        input: a.input,
-        ...(decl.readsSource && source
-          ? { source: { path: source.artifact.path, sha256: source.artifact.sha256, ...(rights ? { rights } : {}) } }
-          : {}),
-        artifacts,
-      };
-      if (decl.prep) {
-        const maxJobs = config.maxJobsPerRun ?? DEFAULT_MAX_JOBS_PER_RUN;
-        if (prepStarted >= maxJobs) refuse("job_budget", `This run already started its ${maxJobs} prep jobs.`);
-        const rec = await prep.start(req, prepSink);
-        prepStarted++;
-        return { result: { jobId: rec.jobId, state: rec.state, prep: true }, artifactIds: [], jobId: rec.jobId };
+      const sourceSha = source?.artifact.sha256;
+      const parents = new Map<string, JobRecord>();
+      for (const id of deps) {
+        if (!jobs.has(id) && !prep.has(id)) {
+          refuse("dependency_unknown", `No job ${id.slice(0, 40)} in this run, and no prep job by that id: a job can only run after one already started.`);
+        }
+        if (!jobs.has(id) && (await fs.realpath(prep.workspaceDir).catch(() => prep.workspaceDir)) !== workspace) {
+          refuse("dependency_workspace", `Job ${id} runs in another media workspace.`);
+        }
+        const rec = await runnerOf(id).status(id);
+        if (rec.state === "failed" || rec.state === "canceled") refuse("dependency_failed", `Job ${id} ${rec.state}; this job would never run.`);
+        if (sourceSha !== undefined && rec.sourceSha256 !== undefined && rec.sourceSha256 !== sourceSha) {
+          refuse("dependency_source", `Job ${id} reads another source than sourceArtifactId.`);
+        }
+        parents.set(id, rec);
       }
-      const rec = await runner.start(req);
-      jobs.set(rec.jobId, approved);
-      return { result: { jobId: rec.jobId, state: rec.state }, artifactIds: [], jobId: rec.jobId };
+      for (const u of uses) {
+        const p = parents.get(u.jobId)!;
+        const made = kinds.get(`${p.skill}/${p.kind}`)?.decl.produces ?? [];
+        if (!made.includes(u.kind)) {
+          refuse("dependency_kind", `"${u.key}" takes a ${u.kind} artifact, and job ${u.jobId} (${p.skill}/${p.kind}) makes ${made.join(", ") || "none"}.`);
+        }
+      }
+      const problem = inputErrors(decl.inputSchema, withPlaceholders(decl, input, () => "art_0000000000000000"));
+      if (problem) refuse("invalid_input", `Input does not match the job's inputSchema: ${problem}.`);
+      await artifactInputs(decl, input, sourceSha);
+      if (decl.readsSource && !source) refuse("source_required", "This job kind reads the source: give sourceArtifactId.");
+      if (decl.readsSource && sourceSha !== undefined) authorize(sourceSha);
+
+      /** The input with each placeholder replaced by the one artifact of its kind its job made. */
+      const resolved = (done: Map<string, JobRecord>) =>
+        withPlaceholders(decl, input, (jobId, k, key) => {
+          const made = done.get(jobId)!.artifacts.filter((x) => x.kind === k);
+          if (made.length !== 1) refuse("dependency_output", `Job ${jobId} made ${made.length} ${k} artifacts; "${key}" needs exactly one.`);
+          return made[0].id;
+        });
+      if ([...parents.values()].every((p) => p.state === "succeeded")) {
+        return startNow(approved, resolved(parents), a.sourceArtifactId, deps);
+      }
+      const queued = {
+        skill,
+        kind,
+        ...(decl.readsSource && sourceSha !== undefined ? { sourceSha256: sourceSha } : {}),
+        after: deps,
+        parentEnded: (id: string) => (jobs.has(id) ? runner.ended(id).then(() => runner.status(id)) : prep.ended(id)),
+        // When the parents are done, the job is checked exactly as one started directly with these ids.
+        prepare: (done: Map<string, JobRecord>) => requestFor(approved, resolved(done), a.sourceArtifactId),
+      };
+      let rec: JobRecord;
+      if (decl.prep) {
+        prepBudget();
+        rec = await prep.startAfter(queued, prepSink);
+        prepStarted++;
+      } else {
+        rec = runner.startAfter(queued);
+        jobs.set(rec.jobId, approved);
+      }
+      return {
+        result: { jobId: rec.jobId, state: rec.state, ...(decl.prep ? { prep: true } : {}), after: deps, waitingFor: rec.waitingFor ?? [] },
+        artifactIds: [],
+        jobId: rec.jobId,
+        after: deps,
+      };
     },
 
     async media_job_status(a) {
@@ -1230,6 +1372,7 @@ export async function createMediaTools(ctx: MediaToolsContext): Promise<{
             tool: name,
             artifactIds: out.artifactIds,
             ...(out.jobId ? { jobId: out.jobId } : {}),
+            ...(out.after ? { after: out.after } : {}),
             ...(out.checker ? { checker: out.checker } : {}),
             ...(out.output !== undefined ? { output: out.output } : {}),
             input: stepInput(name, input ?? {}),
