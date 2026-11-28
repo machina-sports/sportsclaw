@@ -513,7 +513,7 @@ function descriptionsFor(kinds: JobKindDecl[], guideSkills: string[]): Record<Me
       "clockMaxSec 300; on a clock that counts up, use clockMinSec.",
     story_facts_collect: "Store this run's data-tool results as a facts artifact. Returns fact ids with their tool names.",
     story_draft_lines:
-      "Draft the story's lines from chosen plays and facts (one writer call). Lines are drafts until checked." +
+      "Draft the story's lines from chosen plays and facts (one writer call, a second if its reply cannot be used). Lines are drafts until checked." +
       (guideSkills.length
         ? ` The writer is also given the writing rules of the index's skill (${guideSkills.join(", ")}), so brief is only the story's angle: do not copy rules into it.`
         : ""),

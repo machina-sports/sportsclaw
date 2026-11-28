@@ -125,6 +125,8 @@ function parseDraft(reply: unknown): DraftLine[] {
 /**
  * One writer-role call; its reply must be a JSON array of { text, cites } (optionally in one ```json fence,
  * or else wrapped in other text: then the first "[" to the last "]" must be a non-empty such array).
+ * A reply that is not usable gets one more call with the same prompt; a second unusable reply throws
+ * draft_unusable. A failed call is not repeated here.
  * `guide` (a skill's writing rules) goes into the prompt word for word, after the brief.
  */
 export async function draftLines(args: {
@@ -137,15 +139,25 @@ export async function draftLines(args: {
   abortSignal?: AbortSignal;
   onReceipt?: (r: InferenceReceipt) => void;
 }): Promise<DraftLine[]> {
-  const result = await invokeModelRole({
-    role: "writer",
-    input: draftPrompt(args.brief, args.guide, args.events, args.facts, args.maxLines),
-    source: "sportsclaw-operator",
-    config: args.inference,
-    abortSignal: args.abortSignal,
-    onReceipt: args.onReceipt,
-  });
-  return parseDraft(result.output).slice(0, args.maxLines);
+  const input = draftPrompt(args.brief, args.guide, args.events, args.facts, args.maxLines);
+  const ask = async () => {
+    const result = await invokeModelRole({
+      role: "writer",
+      input,
+      source: "sportsclaw-operator",
+      config: args.inference,
+      abortSignal: args.abortSignal,
+      onReceipt: args.onReceipt,
+    });
+    return parseDraft(result.output).slice(0, args.maxLines);
+  };
+  try {
+    return await ask();
+  } catch (err) {
+    // A hosted writer now and then drops a brace: asking again is cheaper than a refused step.
+    if (!(err instanceof LinesError && err.code === "draft_unusable")) throw err;
+    return await ask();
+  }
 }
 
 function isVerdict(v: unknown): v is LineVerdict {

@@ -215,7 +215,7 @@ describe("jobLineChecker", () => {
   });
 });
 
-/** Runs `fn(baseUrl, prompts)` against a chat server that answers every request with `reply`. */
+/** Runs `fn(baseUrl, prompts)` against a chat server that answers every request with `reply` (an array: the nth reply, then the last). */
 async function withModel(reply, fn) {
   const prompts = [];
   const server = http.createServer((req, res) => {
@@ -226,7 +226,7 @@ async function withModel(reply, fn) {
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify({
         id: "c1", object: "chat.completion", created: 1, model: "writer",
-        choices: [{ index: 0, message: { role: "assistant", content: reply }, finish_reason: "stop" }],
+        choices: [{ index: 0, message: { role: "assistant", content: Array.isArray(reply) ? reply[Math.min(prompts.length, reply.length) - 1] : reply }, finish_reason: "stop" }],
         usage: { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 },
       }));
     });
@@ -317,6 +317,52 @@ describe("draftLines", () => {
       await withModel(reply, async (baseUrl) => {
         await assert.rejects(draftLines({ inference: writerAt(baseUrl), brief: "b", events: EVENTS, facts: FACTS, maxLines: 3 }), isUnusable, reply);
       });
+    }
+  });
+
+  it("an unusable reply gets the same prompt once more: a usable second reply is the draft, both receipts recorded", async () => {
+    await withModel(['[{"text":"Jokic from deep.","cites":["ev_1"]}', JSON.stringify(LINES)], async (baseUrl, prompts) => {
+      const receipts = [];
+      const lines = await draftLines({ inference: writerAt(baseUrl), brief: "b", events: EVENTS, facts: FACTS, maxLines: 4, onReceipt: (r) => receipts.push(r) });
+      assert.deepEqual(lines, LINES);
+      assert.equal(prompts.length, 2);
+      assert.equal(prompts[1], prompts[0]);
+      assert.equal(receipts.length, 2);
+    });
+  });
+
+  it("unusable twice -> draft_unusable after exactly two calls; a usable first reply makes one call", async () => {
+    await withModel("Here are your lines: Jokic from deep.", async (baseUrl, prompts) => {
+      const receipts = [];
+      await assert.rejects(
+        draftLines({ inference: writerAt(baseUrl), brief: "b", events: EVENTS, facts: FACTS, maxLines: 3, onReceipt: (r) => receipts.push(r) }),
+        (err) => err instanceof LinesError && err.code === "draft_unusable",
+      );
+      assert.equal(prompts.length, 2);
+      assert.equal(receipts.length, 2);
+    });
+    await withModel(JSON.stringify(LINES), async (baseUrl, prompts) => {
+      await draftLines({ inference: writerAt(baseUrl), brief: "b", events: EVENTS, facts: FACTS, maxLines: 3 });
+      assert.equal(prompts.length, 1);
+    });
+  });
+
+  it("a failed writer call is not asked again", async () => {
+    // 400: the provider SDK itself does not retry it, so every request seen is one draftLines made.
+    const server = http.createServer((req, res) => {
+      req.resume();
+      req.on("end", () => { calls++; res.statusCode = 400; res.end("bad request"); });
+    });
+    let calls = 0;
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      await assert.rejects(
+        draftLines({ inference: writerAt(`http://127.0.0.1:${server.address().port}/v1`), brief: "b", events: EVENTS, facts: FACTS, maxLines: 3 }),
+        (err) => !(err instanceof LinesError),
+      );
+      assert.equal(calls, 1);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
     }
   });
 
