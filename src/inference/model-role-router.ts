@@ -107,6 +107,11 @@ export interface ModelRoleRouteConfig {
    * It may not set the request itself (model, messages, stream, tools).
    */
   requestBody?: Record<string, unknown>;
+  /**
+   * How many more times a failed model call is tried (an integer, 0–8), with the AI SDK's
+   * backoff, which honours retry-after. Default: the SDK's (2).
+   */
+  maxRetries?: number;
 }
 
 export interface ModelRoleRouterConfig {
@@ -201,6 +206,13 @@ export function validateModelRoleRouterConfig(config: unknown): ValidationResult
         ok: false,
         error: `Role "${key}" accelerator must be one of ${ROLE_ACCELERATORS.join(", ")}.`,
       };
+    }
+
+    if (
+      r.maxRetries !== undefined &&
+      (typeof r.maxRetries !== "number" || !Number.isInteger(r.maxRetries) || r.maxRetries < 0 || r.maxRetries > 8)
+    ) {
+      return { ok: false, error: `Role "${key}" maxRetries must be an integer from 0 to 8.` };
     }
 
     if (r.route === "openshell") {
@@ -413,9 +425,11 @@ async function runChatRoute(
   media?: MediaAttachment[],
   sampling?: InvokeModelRoleArgs["sampling"],
   system?: string,
+  maxRetries?: number,
 ): Promise<string> {
   const model = resolveModel("openai", envelope.model, endpoint);
   const limits = {
+    ...(maxRetries !== undefined ? { maxRetries } : {}),
     ...(sampling?.maxOutputTokens !== undefined ? { maxOutputTokens: sampling.maxOutputTokens } : {}),
     ...(sampling?.temperature !== undefined ? { temperature: sampling.temperature } : {}),
     ...(sampling?.topP !== undefined ? { topP: sampling.topP } : {}),
@@ -528,6 +542,7 @@ export async function invokeModelRole<TInput = unknown, TOutput = unknown>(
           media,
           args.sampling,
           args.system,
+          routeConfig.maxRetries,
         );
         break;
       }

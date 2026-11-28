@@ -22,6 +22,7 @@ async function withService(fn, status = 200) {
       requests.push({ authorization: req.headers.authorization, body: JSON.parse(body || "{}") });
       res.statusCode = status;
       res.setHeader("content-type", "application/json");
+      res.setHeader("retry-after-ms", "0");
       res.end(JSON.stringify(status === 200
         ? { id: "c1", object: "chat.completion", created: 1, model: "hosted-vision",
             choices: [{ index: 0, message: { role: "assistant", content: "ready" }, finish_reason: "stop" }],
@@ -81,6 +82,24 @@ describe("a model role on a hosted service that needs a key", () => {
         return true;
       });
     }, 401);
+  });
+
+  it("tries a rate-limited call as many more times as the role's maxRetries says, and the SDK's default without it", async () => {
+    for (const [extra, expected] of [[{}, 3], [{ maxRetries: 6 }, 7]]) {
+      await withService(async (baseUrl, requests) => {
+        await assert.rejects(call(hosted(baseUrl, extra)));
+        assert.equal(requests.length, expected);
+      }, 429);
+    }
+  });
+
+  it("refuses a maxRetries that is not an integer from 0 to 8", () => {
+    const check = (maxRetries) => validateModelRoleRouterConfig({ roles: { writer: { route: "nim", model: "m", maxRetries } } });
+    assert.equal(check(0).ok, true);
+    assert.equal(check(8).ok, true);
+    for (const bad of [-1, 9, 1.5, "3"]) {
+      assert.equal(check(bad).error, 'Role "writer" maxRetries must be an integer from 0 to 8.');
+    }
   });
 
   it("requires an endpoint and a variable name, and refuses to send a key over plain HTTP to another machine", () => {

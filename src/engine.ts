@@ -4923,9 +4923,13 @@ export class sportsclawEngine {
    * @param options     Optional run options (userId for memory isolation)
    * @returns The final assistant text.
    */
-  /** Sampling pins to spread into every generateText call (empty when unset). */
-  private samplingOptions(): { temperature?: number; seed?: number } {
-    return samplingCallOptions(this.config.sampling ?? {});
+  /**
+   * Sampling pins to spread into every generateText call (empty when unset), and the brain
+   * role's maxRetries when it sets one. A call that sets its own maxRetries after the spread keeps it.
+   */
+  private samplingOptions(): { temperature?: number; seed?: number; maxRetries?: number } {
+    const maxRetries = this.config.inference?.roles?.brain?.maxRetries;
+    return { ...samplingCallOptions(this.config.sampling ?? {}), ...(maxRetries !== undefined ? { maxRetries } : {}) };
   }
 
   /**
