@@ -1,0 +1,91 @@
+# =============================================================================
+# SportsClaw × OpenShell — Media Sandbox Image
+#
+# One image that runs the engine AND its media jobs (GPU tracking, ffmpeg
+# renders) inside one OpenShell sandbox created with `--gpu`:
+#   - Node 22 at /usr/local/bin/node (the path every policy's `binaries` names)
+#   - the engine under /app, installed from an `npm pack` tarball, because the
+#     engine build under test is not necessarily published
+#   - a Python 3.12 venv at /opt/media-venv built from a requirements file
+#     (the skill's own; torch with CUDA comes from PyPI)
+#   - ffmpeg, ffprobe and fonts-dejavu-extra for renders
+#   - a non-root `sandbox` user whose uid/gid match the owner of the workspace
+#     bind-mounted from the host, so the jobs can write there
+#
+# Model weights are NOT baked in: bind-mount the host's weight caches
+# read-only under /opt/weights and point TORCH_HOME / HF_HOME there
+# (`sandbox create --env`), so the image stays the same across checkpoints.
+#
+# Build on the GPU host from a context that holds the two inputs:
+#   mkdir ctx && cp sportsclaw-engine-core-<v>.tgz requirements.txt ctx/
+#   docker build -f openshell/Dockerfile.media \
+#     --build-arg ENGINE_TGZ=sportsclaw-engine-core-<v>.tgz \
+#     --build-arg REQUIREMENTS=requirements.txt \
+#     --build-arg SANDBOX_UID=$(id -u) --build-arg SANDBOX_GID=$(id -g) \
+#     -t sportsclaw-media-openshell:<v> ctx
+# The image is large (torch with CUDA): expect several GB.
+# Policy: openshell/policy.media.yaml. Not yet run under OpenShell; written
+# against OpenShell 0.1.10.
+# =============================================================================
+
+ARG NODE_IMAGE=node:22-bookworm
+ARG BASE_IMAGE=ubuntu:24.04
+
+# ---------------------------------------------------------------------------
+# Stage 1: the engine from its tarball. The full Node image has the compilers
+# an optional native dependency may need; none of it reaches the final image.
+# ---------------------------------------------------------------------------
+FROM ${NODE_IMAGE} AS engine
+ARG ENGINE_TGZ
+COPY ${ENGINE_TGZ} /tmp/engine.tgz
+WORKDIR /app
+RUN npm init -y >/dev/null && \
+    npm install --omit=dev --no-audit --no-fund /tmp/engine.tgz && \
+    test -f /app/node_modules/sportsclaw-engine-core/dist/index.js
+
+# ---------------------------------------------------------------------------
+# Stage 2: the runtime.
+# ---------------------------------------------------------------------------
+FROM ${BASE_IMAGE}
+ARG REQUIREMENTS
+ARG SANDBOX_UID=1000
+ARG SANDBOX_GID=1000
+
+# python3.12 is Ubuntu 24.04's own interpreter; libgl1 and libglib2.0 are what
+# opencv-python loads. No compilers: every requirement ships a wheel.
+RUN apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      python3.12 python3.12-venv ffmpeg fonts-dejavu-extra libgl1 libglib2.0-0t64 ca-certificates && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
+
+# Only the node binary and the installed engine: no npm in the sandbox.
+COPY --from=engine /usr/local/bin/node /usr/local/bin/node
+COPY --from=engine /app /app
+
+# The venv's python must stay a symlink to /usr/bin/python3.12: OpenShell
+# matches a network rule's binary by its real path, and policy.media.yaml
+# names /usr/bin/python3.12.
+COPY ${REQUIREMENTS} /tmp/requirements.txt
+RUN python3.12 -m venv /opt/media-venv && \
+    /opt/media-venv/bin/pip install --no-cache-dir -r /tmp/requirements.txt && \
+    rm /tmp/requirements.txt && \
+    test "$(readlink -f /opt/media-venv/bin/python)" = /usr/bin/python3.12 && \
+    /opt/media-venv/bin/python -c "import cv2, torch, torchvision" && \
+    ffmpeg -version >/dev/null && ffprobe -version >/dev/null
+
+# The sandbox user at the workspace owner's uid/gid. Ubuntu's image ships an
+# `ubuntu` user at 1000, which would otherwise hold that uid.
+RUN if id -u ubuntu >/dev/null 2>&1; then userdel -r ubuntu; fi && \
+    groupadd -g "${SANDBOX_GID}" sandbox && \
+    useradd -u "${SANDBOX_UID}" -g sandbox -d /sandbox -s /bin/bash sandbox && \
+    mkdir -p /sandbox /opt/weights && \
+    chown sandbox:sandbox /sandbox
+
+USER sandbox
+WORKDIR /sandbox
+# For the main process only: `openshell sandbox exec` sessions do not inherit
+# the image environment, so pass these with `sandbox create --env` too.
+ENV HOME=/sandbox \
+    TORCH_HOME=/opt/weights/torch \
+    HF_HOME=/opt/weights/hf \
+    HF_HUB_OFFLINE=1

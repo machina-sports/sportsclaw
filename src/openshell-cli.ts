@@ -113,8 +113,9 @@ function probe(cmd: string, args: string[], timeoutMs = 5_000): ProbeResult {
 // Individual checks
 // ---------------------------------------------------------------------------
 
+// The project moved to ai-openshell/openshell (0.1.10); NVIDIA/OpenShell release pages redirect there.
 const INSTALL_HINT =
-  `Install OpenShell ${TESTED_OPENSHELL_VERSION}: https://github.com/NVIDIA/OpenShell/releases/tag/v${TESTED_OPENSHELL_VERSION}`;
+  `Install OpenShell ${TESTED_OPENSHELL_VERSION}: https://github.com/ai-openshell/openshell/releases/tag/v${TESTED_OPENSHELL_VERSION}`;
 
 /** Interpret `openshell --version`, rejecting runtimes outside the tested range. */
 export function interpretVersionProbe(result: ProbeResult): CheckResult {
@@ -254,7 +255,7 @@ export function interpretSandboxProbeResult(result: ProbeResult, image = DEFAULT
       label: "Compute driver",
       status: "missing",
       detail: "sandbox provisioning hangs — no compute driver",
-      hint: "Restart the OpenShell service: `brew services restart nvidia/openshell/openshell`. If sandboxes still hang, the openshell-driver-vm may need separate setup — see https://github.com/NVIDIA/OpenShell.",
+      hint: "Restart the OpenShell service: `brew services restart nvidia/openshell/openshell`. If sandboxes still hang, the openshell-driver-vm may need separate setup — see https://github.com/ai-openshell/openshell.",
     };
   }
   if (result.ok) {
