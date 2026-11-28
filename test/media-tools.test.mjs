@@ -748,6 +748,31 @@ describe("media story tools: timelines", () => {
     assert.match(tool.description, /final five minutes/);
   });
 
+  it("media_find_events says how many plays matched before limit cut the list", async () => {
+    const { call } = await make();
+    const { indexId } = await openAndIndex(call); // two plays
+    const cut = ok(await call("media_find_events", { indexArtifactId: indexId, limit: 1 }));
+    assert.deepEqual(cut.events.map((e) => e.eventId), ["ev_1"]);
+    assert.equal(cut.total, 2);
+    const all = ok(await call("media_find_events", { indexArtifactId: indexId }));
+    assert.equal(all.events.length, 2);
+    assert.equal(all.total, 2);
+  });
+
+  it("an empty media_find_events result lists the index's types, sorted; a result with plays does not", async () => {
+    const { call, media } = await make();
+    const { indexId } = await openAndIndex(call); // types 3pt and 2pt
+    const none = ok(await call("media_find_events", { indexArtifactId: indexId, type: "Basket" }));
+    assert.deepEqual(none, { events: [], total: 0, types: ["2pt", "3pt"] });
+    const some = ok(await call("media_find_events", { indexArtifactId: indexId, type: "3pt" }));
+    assert.equal(some.events.length, 1);
+    assert.equal(some.total, 1);
+    assert.equal("types" in some, false);
+    const tool = media.tools.media_find_events;
+    assert.match(tool.description, /types/);
+    assert.match(tool.description, /total/);
+  });
+
   it("a clip may name only its eventId: the window comes from the index its lines were checked against, and the renderer gets it", { skip: NO_FFMPEG }, async () => {
     const { call, workspaceDir } = await make();
     const p = await prepared(call);

@@ -78,7 +78,7 @@ import { SpeechRouteError, synthesizeSpeech } from "../inference/speech.js";
 import type { HostToolDef, RunToolResult, SkillGuide } from "../types.js";
 import { ArtifactError, ArtifactStore, hashFile } from "./artifacts.js";
 import { approvedJobBundles, type ApprovedBundle, type JobKindDecl } from "./bundle.js";
-import { findEvents, type EventIndex, type IndexedEvent } from "./event-index.js";
+import { DEFAULT_FIND_LIMIT, MAX_FIND_LIMIT, findEvents, matchEvents, type EventIndex, type IndexedEvent } from "./event-index.js";
 import { DEFAULT_MAX_JOBS_PER_RUN, JobError, LocalJobRunner, rightsCleared, type JobArtifactRef, type JobRecord, type JobRunner } from "./jobs.js";
 import { LinesError, checkLines, collectFacts, draftLines, jobLineChecker, type CheckedLine, type DraftLine, type Fact, type LineChecker } from "./lines.js";
 import { MediaPrep, type PrepSink } from "./prep.js";
@@ -510,7 +510,8 @@ function descriptionsFor(kinds: JobKindDecl[], guideSkills: string[]): Record<Me
       "video: videoSec and its clip window startSec-endSec. For a stretch of the game, filter by clock instead of reading clocks " +
       "off the rows: clockMinSec and clockMaxSec bound the game clock in seconds, as the clock column shows it (5:00 is 300), " +
       "within the period you give. On a clock that counts down, the final five minutes of a period are that period with " +
-      "clockMaxSec 300; on a clock that counts up, use clockMinSec.",
+      "clockMaxSec 300; on a clock that counts up, use clockMinSec. type is one of the index's types, written exactly; an " +
+      `empty result lists them in types. total counts every match: limit (${DEFAULT_FIND_LIMIT} unless given, at most ${MAX_FIND_LIMIT}) only cuts the list.`,
     story_facts_collect: "Store this run's data-tool results as a facts artifact. Returns fact ids with their tool names.",
     story_draft_lines:
       "Draft the story's lines from chosen plays and facts (one writer call, a second if its reply cannot be used). Lines are drafts until checked." +
@@ -963,7 +964,7 @@ export async function createMediaTools(ctx: MediaToolsContext): Promise<{
     async media_find_events(a) {
       const { index } = await loadIndex(a.indexArtifactId);
       const people = a.people === undefined ? undefined : strList(a, "people", 10);
-      const rows = findEvents(index, {
+      const q = {
         text: optStr(a, "text"),
         people,
         period: optInt(a, "period", 1, 100),
@@ -971,11 +972,15 @@ export async function createMediaTools(ctx: MediaToolsContext): Promise<{
         clockMaxSec: optClockSec(a, "clockMaxSec"),
         type: optStr(a, "type", 100),
         limit: optInt(a, "limit", 1, 1000),
-      }).map((e) => ({
+      };
+      const rows = findEvents(index, q).map((e) => ({
         eventId: e.eventId, period: e.period, clock: clock(e.clockSec), label: e.label, people: e.people,
         type: e.type, videoSec: e.videoSec, startSec: e.startSec, endSec: e.endSec,
       }));
-      return { result: { events: rows }, artifactIds: [] };
+      const total = matchEvents(index, q).length;
+      // An empty search names the types a play can have, so the next one need not guess.
+      if (rows.length === 0) return { result: { events: rows, total, types: [...new Set(index.events.map((e) => e.type))].sort() }, artifactIds: [] };
+      return { result: { events: rows, total }, artifactIds: [] };
     },
 
     async story_facts_collect() {
