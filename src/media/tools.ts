@@ -287,7 +287,21 @@ function draftLinesArg(a: Record<string, unknown>): DraftLine[] {
   if (!Array.isArray(v) || v.length === 0 || v.length > MAX_LINES || !v.every(good)) {
     refuse("invalid_input", `"lines" must be 1 to ${MAX_LINES} lines of { text, cites: string[] }.`);
   }
-  return (v as DraftLine[]).map((l) => ({ text: l.text, cites: [...l.cites] }));
+  const lines = (v as DraftLine[]).map((l) => ({ text: withoutOwnCites(l.text, l.cites), cites: [...l.cites] }));
+  if (lines.some((l) => l.text === "")) refuse("invalid_input", `"lines" must be 1 to ${MAX_LINES} lines of { text, cites: string[] }.`);
+  return lines;
+}
+
+/** A line's text is spoken and drawn, so a group like "[ev_12]" or "(ev_12, fact_1)" holding only the line's own cites comes out. */
+function withoutOwnCites(text: string, cites: string[]): string {
+  let removed = false;
+  const out = text.replace(/\[([^[\]]*)\]|\(([^()]*)\)/g, (group, square: string | undefined, round: string | undefined) => {
+    const ids = (square ?? round ?? "").split(/[\s,]+/).filter((id) => id !== "");
+    if (ids.length === 0 || !ids.every((id) => cites.includes(id))) return group;
+    removed = true;
+    return "";
+  });
+  return removed ? out.replace(/\s+/g, " ").replace(/ ([.,!?;:])/g, "$1").trim() : text;
 }
 
 function clock(sec: number): string {
@@ -435,7 +449,7 @@ const SCHEMAS: Record<MediaToolName, Record<string, unknown>> = {
       factsArtifactId: ID,
       lines: {
         type: "array",
-        items: { type: "object", properties: { text: { type: "string" }, cites: IDS }, required: ["text", "cites"] },
+        items: { type: "object", properties: { text: { type: "string", description: "Only the words spoken: ids go in cites, not in text." }, cites: IDS }, required: ["text", "cites"] },
       },
     },
     required: ["indexArtifactId", "lines"],
@@ -503,7 +517,7 @@ function descriptionsFor(kinds: JobKindDecl[], guideSkills: string[]): Record<Me
       (guideSkills.length
         ? ` The writer is also given the writing rules of the index's skill (${guideSkills.join(", ")}), so brief is only the story's angle: do not copy rules into it.`
         : ""),
-    story_check_lines: `Check lines against the plays and facts they cite. Returns verdicts and a lines-checked artifact of the lines that passed. ${MAX_CHECK_ROUNDS} checks per run.`,
+    story_check_lines: `Check lines against the plays and facts they cite. A line's text is only the words spoken: ids go in cites, not in text. Returns verdicts and a lines-checked artifact of the lines that passed. ${MAX_CHECK_ROUNDS} checks per run.`,
     speech_synthesize:
       "Speak checked lines. One voice artifact per line. Lines the speech service failed on are listed in failed; " +
       "the others keep their voices, so retry only the failed lineIds.",

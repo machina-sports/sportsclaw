@@ -84,7 +84,7 @@ describe("checkLines (built-in checks)", () => {
 
   it("a number not in the cited evidence -> unsupported_number; citing a fact that holds it passes", async () => {
     const bad = await checkLines({ lines: [{ text: "Jokic scores 38.", cites: ["ev_1"] }], events: EVENTS, facts: FACTS });
-    assert.deepEqual(bad.verdicts, [{ text: "Jokic scores 38.", ok: false, reasons: ["unsupported_number"] }]);
+    assert.deepEqual(bad.verdicts, [{ text: "Jokic scores 38.", ok: false, reasons: ["unsupported_number"], unsupported: ["38"] }]);
     const good = await checkLines({ lines: [{ text: "Jokic scores 38.", cites: ["ev_1", "fact_1"] }], events: EVENTS, facts: FACTS });
     assert.deepEqual(good.verdicts, [{ text: "Jokic scores 38.", ok: true, reasons: [] }]);
   });
@@ -97,6 +97,16 @@ describe("checkLines (built-in checks)", () => {
     // ev_1's clock is 312 s, shown as 5:12.
     const shown = await checkLines({ lines: [{ text: "Jokic hits at 5:12 of the first.", cites: ["ev_1"] }], events: EVENTS, facts: FACTS });
     assert.equal(shown.verdicts[0].ok, true, JSON.stringify(shown.verdicts));
+  });
+
+  it("an unsupported_number verdict names its numbers, each once; a passing line has no such field", async () => {
+    const bad = await checkLines({ lines: [{ text: "Jokic scores 38, then 38 more and 14 boards.", cites: ["ev_1"] }], events: EVENTS, facts: FACTS });
+    assert.deepEqual(bad.verdicts[0].reasons, ["unsupported_number"]);
+    assert.deepEqual(bad.verdicts[0].unsupported, ["38", "14"]);
+    const good = await checkLines({ lines: [{ text: "Jokic scores 38.", cites: ["fact_1"] }], events: EVENTS, facts: FACTS });
+    assert.equal("unsupported" in good.verdicts[0], false);
+    const noCite = await checkLines({ lines: [{ text: "What a night.", cites: [] }], events: EVENTS, facts: FACTS });
+    assert.equal("unsupported" in noCite.verdicts[0], false);
   });
 
   it("collects every reason of a line", async () => {

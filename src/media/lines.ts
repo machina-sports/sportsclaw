@@ -26,7 +26,13 @@ import type { JobRunner } from "./jobs.js";
 export interface Fact { factId: string; toolName: string; output: string; }
 export interface DraftLine { text: string; cites: string[]; }
 export interface CheckedLine extends DraftLine { lineId: string; }
-export interface LineVerdict { text: string; ok: boolean; reasons: string[]; }
+export interface LineVerdict {
+  text: string;
+  ok: boolean;
+  reasons: string[];
+  /** Engine verdicts only, and only with the reason "unsupported_number": the numbers no cited source holds. */
+  unsupported?: string[];
+}
 
 export type LineChecker = (lines: DraftLine[], evidence: { events: IndexedEvent[]; facts: Fact[] }) => Promise<LineVerdict[]>;
 
@@ -159,7 +165,8 @@ function failedVerdicts(lines: DraftLine[]): LineVerdict[] {
   return lines.map((l) => ({ text: l.text, ok: false, reasons: ["checker_failed"] }));
 }
 
-function builtInReasons(line: DraftLine, events: Map<string, IndexedEvent>, facts: Map<string, Fact>): string[] {
+/** The built-in reasons a line fails, and the numbers behind "unsupported_number" (empty when it is not a reason). */
+function builtInReasons(line: DraftLine, events: Map<string, IndexedEvent>, facts: Map<string, Fact>): { reasons: string[]; unsupported: string[] } {
   const reasons: string[] = [];
   if (line.cites.some((c) => !events.has(c) && !facts.has(c))) reasons.push("unknown_cite");
   if (line.cites.length === 0) reasons.push("no_cite");
@@ -171,8 +178,9 @@ function builtInReasons(line: DraftLine, events: Map<string, IndexedEvent>, fact
     const f = facts.get(c);
     if (f) sources.push(f.output);
   }
-  if (unsupportedNumbers(line.text, sources).length > 0) reasons.push("unsupported_number");
-  return reasons;
+  const unsupported = unsupportedNumbers(line.text, sources);
+  if (unsupported.length > 0) reasons.push("unsupported_number");
+  return { reasons, unsupported };
 }
 
 export async function checkLines(args: {
@@ -198,13 +206,13 @@ export async function checkLines(args: {
   const verdicts: LineVerdict[] = [];
   const passed: CheckedLine[] = [];
   lines.forEach((line, i) => {
-    const reasons = builtInReasons(line, events, facts);
+    const { reasons, unsupported } = builtInReasons(line, events, facts);
     let ok = reasons.length === 0;
     if (skill) {
       reasons.push(...(skill[i].ok || skill[i].reasons.length > 0 ? skill[i].reasons : ["checker_refused"]));
       ok = ok && skill[i].ok;
     }
-    verdicts.push({ text: line.text, ok, reasons });
+    verdicts.push({ text: line.text, ok, reasons, ...(unsupported.length > 0 ? { unsupported } : {}) });
     if (ok) passed.push({ text: line.text, cites: [...line.cites], lineId: `line_${passed.length + 1}` });
   });
   return { verdicts, passed };

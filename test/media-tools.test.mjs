@@ -1048,6 +1048,84 @@ describe("media story tools: facts and checks", () => {
   });
 });
 
+describe("media story tools: an id the model wrote into a line's text", () => {
+  // As on 27 Nov 2026: the model put the cited id into the text, and its digits failed unsupported_number.
+  const ID = "ev_401705451338";
+  const GREEN = { eventId: ID, actionId: "401705451338", period: 2, clockSec: 100, label: "Green layup", type: "2pt", people: ["Dee Green"], videoSec: 10, startSec: 8, endSec: 12 };
+  /** An index holding EVENTS and an event whose id has a long number in it. */
+  async function indexWithLongId(call) {
+    const src = ok(await call("media_source_open", { path: "media/game.mp4" }));
+    const job = ok(await call("media_job_start", { skill: SKILL, kind: "make-index", input: { events: [...EVENTS, GREEN] }, sourceArtifactId: src.sourceArtifactId }));
+    const st = ok(await call("media_job_status", { jobId: job.jobId, waitSec: 30 }));
+    assert.equal(st.state, "succeeded", st.error);
+    return { src, indexId: st.artifacts.find((a) => a.kind === "event-index").artifactId };
+  }
+  const linesDoc = (workspaceDir, id) =>
+    JSON.parse(readFileSync(JSON.parse(readFileSync(join(workspaceDir, "artifacts", `${id}.json`), "utf8")).artifact.path, "utf8"));
+  const check = (call, indexId, lines) => call("story_check_lines", { indexArtifactId: indexId, lines });
+
+  it("a line ending [<its cited id>] passes as the line without it does, and the id is gone from passed, verdicts and lines-checked", async () => {
+    const { call, workspaceDir } = await make();
+    const { indexId } = await indexWithLongId(call);
+    const plain = "Green scores on the layup.";
+    const without = ok(await check(call, indexId, [{ text: plain, cites: [ID] }]));
+    assert.deepEqual(without.verdicts, [{ text: plain, ok: true, reasons: [] }]);
+    const withId = ok(await check(call, indexId, [{ text: `${plain} [${ID}]`, cites: [ID] }]));
+    assert.deepEqual(withId.verdicts, [{ text: plain, ok: true, reasons: [] }]);
+    assert.deepEqual(withId.passed, [{ lineId: "line_1", text: plain }]);
+    assert.deepEqual(linesDoc(workspaceDir, withId.linesArtifactId).lines, [{ text: plain, cites: [ID], lineId: "line_1" }]);
+  });
+
+  it("(id), [id, id], [ id id ] and a group mid-text are taken out too", async () => {
+    const { call } = await make();
+    const { indexId } = await indexWithLongId(call);
+    const r = ok(await check(call, indexId, [
+      { text: `Green scores on the layup (${ID}).`, cites: [ID] },
+      { text: `Smith hits from deep, then Green scores. [ev_1, ${ID}]`, cites: ["ev_1", ID] },
+      { text: `Smith [ ev_1 ${ID} ] hits from deep , Green answers !`, cites: ["ev_1", ID] },
+    ]));
+    assert.deepEqual(r.passed.map((l) => l.text), [
+      "Green scores on the layup.",
+      "Smith hits from deep, then Green scores.",
+      "Smith hits from deep, Green answers!",
+    ]);
+    assert.deepEqual(r.verdicts.map((v) => v.ok), [true, true, true]);
+  });
+
+  it("a bracket holding a word, or an id the line does not cite, stays in the text", async () => {
+    const { call } = await make({ kinds: ["make-index"] });
+    const { indexId } = await indexWithLongId(call);
+    const texts = ["Smith hits from deep [again].", "Smith hits from deep. [ev_2]", "Smith hits from deep (ev_1, wow)."];
+    const r = ok(await check(call, indexId, texts.map((text) => ({ text, cites: ["ev_1"] }))));
+    assert.deepEqual(r.verdicts.map((v) => v.text), texts);
+    const uncited = await check(call, indexId, [{ text: `Green scores. [${ID}]`, cites: ["ev_1"] }]);
+    assert.equal(ok(uncited).verdicts[0].text, `Green scores. [${ID}]`);
+    assert.deepEqual(uncited.verdicts[0].reasons, ["unsupported_number"]);
+  });
+
+  it("a text that is only an id group -> invalid_input", async () => {
+    const { call } = await make();
+    const { indexId } = await indexWithLongId(call);
+    refused(await check(call, indexId, [{ text: `[${ID}]`, cites: [ID] }]), "invalid_input");
+    refused(await check(call, indexId, [{ text: ` (ev_1, ${ID}) `, cites: ["ev_1", ID] }]), "invalid_input");
+  });
+
+  it("a voice made for the checked line still matches it in story_timeline_build", { skip: NO_FFMPEG }, async () => {
+    const { call } = await make();
+    const { src, indexId } = await indexWithLongId(call);
+    const first = ok(await check(call, indexId, [{ text: `Green scores on the layup. [${ID}]`, cites: [ID] }]));
+    const voice = ok(await call("speech_synthesize", { linesArtifactId: first.linesArtifactId, lineIds: ["line_1"] })).voices[0].voiceArtifactId;
+    const timeline = (linesArtifactId) => ({ timeline: {
+      version: 1, sourceArtifactId: src.sourceArtifactId, linesArtifactId,
+      segments: [{ kind: "clip", eventId: ID, lineId: "line_1", voiceArtifactId: voice }],
+    } });
+    ok(await call("story_timeline_build", timeline(first.linesArtifactId)));
+    // The same words checked again without the id: the voice fits them.
+    const again = ok(await check(call, indexId, [{ text: "Green scores on the layup.", cites: [ID] }]));
+    ok(await call("story_timeline_build", timeline(again.linesArtifactId)));
+  });
+});
+
 describe("media story tools: errors the model sees", () => {
   const KEY = "sk-live-0123456789abcdefSECRET";
   /** A provider that fails every call and echoes a key in its error body. */
