@@ -561,7 +561,9 @@ function descriptionsFor(kinds: JobKindDecl[], guideSkills: string[]): Record<Me
       "off the rows: clockMinSec and clockMaxSec bound the game clock in seconds, as the clock column shows it (5:00 is 300), " +
       "within the period you give. On a clock that counts down, the final five minutes of a period are that period with " +
       "clockMaxSec 300; on a clock that counts up, use clockMinSec. type is one of the index's types, written exactly; an " +
-      `empty result lists them in types. total counts every match: limit (${DEFAULT_FIND_LIMIT} unless given, at most ${MAX_FIND_LIMIT}) only cuts the list.`,
+      `empty result lists them in types. total counts every match: limit (${DEFAULT_FIND_LIMIT} unless given, at most ${MAX_FIND_LIMIT}) only cuts the list. ` +
+      "A row's prepared lists the shared artifacts already made for that play: { artifactId, kind, as }, where as is the " +
+      "facts key that lists the play, newest artifact per kind and as; copy those ids instead of comparing facts lists.",
     story_facts_collect: "Store this run's data-tool results as a facts artifact. Returns fact ids with their tool names.",
     story_draft_lines:
       "Draft the story's lines from chosen plays and facts (one writer call, a second if its reply cannot be used). Lines are drafts until checked." +
@@ -731,6 +733,25 @@ export async function createMediaTools(ctx: MediaToolsContext): Promise<{
     const artifact = await need(id, "event-index");
     const shas = artifact.sourceSha256 ? [artifact.sourceSha256] : openedShas();
     return { artifact, index: parseIndex(await readJsonArtifact(artifact, "bad_index"), shas) };
+  }
+
+  /**
+   * For each event id, the shared artifacts of the source whose facts list it: every facts key whose value is a list
+   * of strings holding the id gives `{ artifactId, kind, as: <that key> }`, the newest artifact only per (kind, as).
+   */
+  async function preparedByEvent(sha: string): Promise<Map<string, { artifactId: string; kind: ArtifactKind; as: string }[]>> {
+    const out = new Map<string, { artifactId: string; kind: ArtifactKind; as: string }[]>();
+    for (const s of await store.forSource(sha)) { // newest first
+      for (const [as, ids] of Object.entries(s.facts ?? {})) {
+        if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) continue;
+        for (const id of new Set(ids as string[])) {
+          const list = out.get(id) ?? [];
+          if (!list.some((p) => p.kind === s.kind && p.as === as)) list.push({ artifactId: s.id, kind: s.kind, as });
+          out.set(id, list);
+        }
+      }
+    }
+    return out;
   }
 
   async function loadFacts(id: unknown): Promise<Fact[]> {
@@ -1117,9 +1138,11 @@ export async function createMediaTools(ctx: MediaToolsContext): Promise<{
         type: optStr(a, "type", 100),
         limit: optInt(a, "limit", 1, 1000),
       };
+      const prepared = await preparedByEvent(index.sourceSha256);
       const rows = findEvents(index, q).map((e) => ({
         eventId: e.eventId, period: e.period, clock: clock(e.clockSec), label: e.label, people: e.people,
         type: e.type, videoSec: e.videoSec, startSec: e.startSec, endSec: e.endSec,
+        ...(prepared.has(e.eventId) ? { prepared: prepared.get(e.eventId) } : {}),
       }));
       const total = matchEvents(index, q).length;
       // An empty search names the types a play can have, so the next one need not guess.

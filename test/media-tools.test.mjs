@@ -773,6 +773,35 @@ describe("media story tools: timelines", () => {
     assert.match(tool.description, /total/);
   });
 
+  it("media_find_events rows list the shared artifacts whose facts list the play: newest per kind and facts key, none without facts", async () => {
+    const { call, media, workspaceDir } = await make();
+    const { indexId } = await openAndIndex(call);
+    const share = async (kind, facts, sourceSha256 = SOURCE_SHA) => {
+      const file = join(workspaceDir, `prep-${n++}`);
+      writeFileSync(file, "prepared");
+      return (await new ArtifactStore({ workspaceDir, runId: "an_earlier_run" }).register({
+        kind, path: file, sourceSha256, shared: true, ...(facts ? { facts } : {}),
+      })).id;
+    };
+    const oldTracks = await share("subject-tracks", { eventIds: ["ev_1", "ev_2"] });
+    const tracks = await share("subject-tracks", { eventIds: ["ev_1"], people: 3 });
+    const ball = await share("subject-tracks", { ballEventIds: ["ev_1"] });
+    const identity = await share("subject-identity", { eventIds: ["ev_1", "ev_9"], named: ["ev_1"] });
+    await share("subject-tracks"); // no facts: lists nothing
+    await share("subject-tracks", { eventIds: "ev_2", other: [1, 2] }); // not lists of strings
+    await share("subject-tracks", { eventIds: ["ev_2"] }, "f".repeat(64)); // another source
+    const rows = ok(await call("media_find_events", { indexArtifactId: indexId })).events;
+    const byId = Object.fromEntries(rows.map((r) => [r.eventId, r.prepared]));
+    assert.deepEqual(byId.ev_1, [
+      { artifactId: identity, kind: "subject-identity", as: "eventIds" },
+      { artifactId: identity, kind: "subject-identity", as: "named" },
+      { artifactId: ball, kind: "subject-tracks", as: "ballEventIds" },
+      { artifactId: tracks, kind: "subject-tracks", as: "eventIds" },
+    ]);
+    assert.deepEqual(byId.ev_2, [{ artifactId: oldTracks, kind: "subject-tracks", as: "eventIds" }]);
+    assert.match(media.tools.media_find_events.description, /prepared/);
+  });
+
   it("a clip may name only its eventId: the window comes from the index its lines were checked against, and the renderer gets it", { skip: NO_FFMPEG }, async () => {
     const { call, workspaceDir } = await make();
     const p = await prepared(call);

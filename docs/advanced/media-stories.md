@@ -79,7 +79,7 @@ Skills are found as for portable skills (`SPORTSCLAW_SKILL_GUIDES_DIR`).
 | `media_job_start` | `{ skill, kind, input, sourceArtifactId?, after? }` | an approved kind that is not a renderer (`renderer_only`); artifact ids in `input` (see `x-artifact-kind`), or `{ "fromJob": "<jobId>" }` placeholders (see [Chaining jobs](#chaining-jobs)) | `jobId`, `state` (`queued` for a job that waits on others, with `after` and `waitingFor`), and `prep: true` for a [prep job](#prep-jobs) |
 | `media_job_status` | `{ jobId, waitSec? }` | a job of this run, or a prep job of any run on this engine; `waitSec` is capped at 60 | state (a queued job: `after` and `waitingFor`), artifact ids and facts when done |
 | `media_job_cancel` | `{ jobId }` | as `media_job_status` | state |
-| `media_find_events` | `{ indexArtifactId, text?, people?, period?, clockMinSec?, clockMaxSec?, type?, limit? }` | `event-index` | rows: `eventId`, `period`, `clock`, `label`, `people`, `type`, and where the play is in the video: `videoSec` and its clip window `startSec`–`endSec` |
+| `media_find_events` | `{ indexArtifactId, text?, people?, period?, clockMinSec?, clockMaxSec?, type?, limit? }` | `event-index` | rows: `eventId`, `period`, `clock`, `label`, `people`, `type`, where the play is in the video: `videoSec` and its clip window `startSec`–`endSec`, and `prepared` when shared artifacts cover the play (see **Prepared once** below) |
 | `story_facts_collect` | `{}` | — | `facts` artifact id, fact ids with tool names |
 | `story_draft_lines` | `{ indexArtifactId, eventIds, factsArtifactId?, brief, maxLines? }` | `event-index`, `facts`, a writer role | draft lines (not an artifact), and `writingGuide`: the skill whose [writing guide](#the-writing-guide) the writer was given, when there is one |
 | `story_check_lines` | `{ indexArtifactId, factsArtifactId?, lines }` | `event-index`; `facts` is optional (without it a line can cite only events) | verdicts, a `lines-checked` artifact of the lines that passed, `rewritesLeft`, and `checker`: the checker that ran (`<skill>/check-lines` or `built-in`) |
@@ -162,6 +162,13 @@ Rules the engine enforces:
   same file sees them in `shared` and can use them. Under `rightsCheck: "require"`, a shared
   `video` or `subject-tracks` artifact from an earlier run is used only if this run has a
   clearance for its source (`rights_required` otherwise).
+  `media_find_events` says which of them cover each play: a row's `prepared` lists
+  `{ artifactId, kind, as }` for every shared artifact of the index's source whose `facts`
+  hold a list of strings with the row's `eventId`, `as` being that facts key (for example
+  `eventIds` or `ballEventIds`). Only the newest artifact per (`kind`, `as`) is listed, so
+  preparing plays again replaces the older artifacts in the rows. Artifacts without facts
+  list nothing, and a row no artifact covers has no `prepared`. The agent copies the ids from
+  the rows it chose instead of comparing facts lists from `shared`.
 
 Every call is recorded on the run trace as `mediaSteps`
 (`{ tool, artifactIds, jobId?, input }`, in call order; `input` is the call's arguments with
