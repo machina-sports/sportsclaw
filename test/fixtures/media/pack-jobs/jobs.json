@@ -12,6 +12,8 @@
     { "kind": "escape-job", "entry": "escape_job.py", "readsSource": false, "produces": ["subject-identity"],
       "inputSchema": { "type": "object", "properties": { "mode": { "type": "string" } } } },
     { "kind": "env-job", "entry": "env_job.py", "readsSource": false, "produces": ["subject-identity"],
-      "inputSchema": { "type": "object" } }
+      "inputSchema": { "type": "object" } },
+    { "kind": "meta-job", "entry": "meta_job.py", "readsSource": false, "produces": ["metadata"],
+      "inputSchema": { "type": "object", "properties": { "body": { "type": "string" }, "padBytes": { "type": "integer" } } } }
   ]
 }

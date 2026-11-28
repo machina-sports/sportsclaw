@@ -1315,6 +1315,27 @@ describe("media story tools: prep jobs outlive the run", () => {
     refused(await run2.call("media_job_status", { jobId: h.jobId }), "unknown_job");
   });
 
+  it("a prep job's metadata is shared beside its index, and a later run hands it to a job that names it", async () => {
+    const workspaceDir = newWorkspace();
+    const prep = newPrep(workspaceDir);
+    const run1 = await make({ workspaceDir, prep, kinds: PREP_KINDS });
+    const src = ok(await run1.call("media_source_open", { path: "media/game.mp4" }));
+    const p = ok(await prepIndex(run1.call, src.sourceArtifactId, { mode: "metadata" }));
+    assert.equal(ok(await run1.call("media_job_status", { jobId: p.jobId, waitSec: 30 })).state, "succeeded");
+
+    const run2 = await make({ workspaceDir, prep, kinds: PREP_KINDS });
+    const again = ok(await run2.call("media_source_open", { path: "media/game.mp4" }));
+    assert.deepEqual(again.shared.map((a) => a.kind).sort(), ["event-index", "metadata"]);
+    const meta = again.shared.find((a) => a.kind === "metadata").artifactId;
+    const job = ok(await run2.call("media_job_start", { skill: SKILL, kind: "hand-off", input: { meta } }));
+    const st = ok(await run2.call("media_job_status", { jobId: job.jobId, waitSec: 30 }));
+    assert.equal(st.facts.artifacts[meta].kind, "metadata");
+    assert.deepEqual(JSON.parse(readFileSync(st.facts.artifacts[meta].path, "utf8")), { board: ["ARMY", "USAF"] });
+    // An index id is not a metadata id.
+    const index = again.shared.find((a) => a.kind === "event-index").artifactId;
+    refused(await run2.call("media_job_start", { skill: SKILL, kind: "hand-off", input: { meta: index } }), "artifact_wrong_kind");
+  });
+
   it("closing the prep jobs cancels a running one", async () => {
     const workspaceDir = newWorkspace();
     const prep = newPrep(workspaceDir);

@@ -18,7 +18,7 @@
  *
  * `"prep": true` marks a prep job (it outlives its run; see prep.ts). It is valid only on a kind that reads
  * the source (its artifacts are shared for that source) and whose every `produces` kind is a per-game kind
- * (PREP_KINDS: clock-map, event-index, subject-tracks, subject-identity); otherwise the declaration is dropped.
+ * (PREP_KINDS: clock-map, event-index, subject-tracks, subject-identity, metadata); otherwise the declaration is dropped.
  *
  * `"writingGuide": "<file>"` at the top of jobs.json names a text file under scripts/ (so the bundle hash
  * covers it): the skill's rules for the story writer, which story_draft_lines gives the writer word for word.

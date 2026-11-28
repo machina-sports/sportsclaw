@@ -21,7 +21,8 @@
  *   - On exit 0 the job must have written `<out dir>/manifest.json` (max 1 MiB):
  *     `{ "artifacts": [{ "kind", "file", "facts"?, "shared"? }], "facts": {} }`. Each `file` must be a relative
  *     path to a regular file (not a symlink) inside the out dir after realpath, and each `kind` must be in the
- *     sealed declaration's `produces`. Every entry is validated before any is registered. A runner built with
+ *     sealed declaration's `produces`; a "metadata" file must be a JSON object of at most MAX_METADATA_BYTES
+ *     (`artifact_invalid`). Every entry is validated before any is registered. A runner built with
  *     `shareArtifacts` (prep jobs) registers every artifact as shared for the source.
  *   - `roleProxyToken` on start gives that job its own role-proxy token instead of the runner's.
  *   - When the job ends (succeeded, failed or canceled) the runner writes `<workspaceDir>/jobs/<jobId>/status.json`
@@ -40,7 +41,7 @@ import { PASSTHROUGH_ENV } from "../skill-runtime.js";
 import { hashFile, type ArtifactStore } from "./artifacts.js";
 import { BundleError, sealBundle, type JobKindDecl } from "./bundle.js";
 import { RIGHTS_OFF_NOTE, resolveRightsCheck } from "./rights.js";
-import { ARTIFACT_KINDS, type Artifact, type ArtifactKind, type MediaConfig } from "./types.js";
+import { ARTIFACT_KINDS, MAX_METADATA_BYTES, type Artifact, type ArtifactKind, type MediaConfig } from "./types.js";
 
 const DEFAULT_TIME_LIMIT_SEC = 600;
 export const DEFAULT_MAX_JOBS_PER_RUN = 12;
@@ -253,6 +254,16 @@ async function readManifest(outDir: string, decl: JobKindDecl, hasSource: boolea
       return bad("artifact_kind", `kind "${a.kind.slice(0, 50)}" is not in this job kind's produces`);
     }
     if (a.shared && !hasSource) return bad("manifest_invalid", "a shared artifact needs a source");
+    // The engine never reads a metadata artifact, but the jobs it is handed to do: it must be what its kind says.
+    if (a.kind === "metadata") {
+      let meta: unknown;
+      try {
+        meta = lst.size <= MAX_METADATA_BYTES ? JSON.parse(await fs.readFile(real, "utf8")) : undefined;
+      } catch {
+        meta = undefined;
+      }
+      if (!isPlainObject(meta)) return bad("artifact_invalid", `${shown} is not a JSON object of at most ${MAX_METADATA_BYTES} bytes`);
+    }
     items.push({
       kind: a.kind as ArtifactKind,
       path: real,

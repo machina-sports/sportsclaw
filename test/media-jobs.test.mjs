@@ -239,6 +239,20 @@ describe("LocalJobRunner", () => {
     assert.equal(registeredCount(workspaceDir), 0);
   });
 
+  it("a metadata artifact is registered when it is a JSON object; anything else -> failed, artifact_invalid", async () => {
+    const { runner, store, workspaceDir } = setup();
+    const ok = await run(runner, "meta-job", { body: JSON.stringify({ board: ["ARMY", "USAF"], colors: { black: "ARMY" } }) });
+    assert.equal(ok.state, "succeeded", ok.error);
+    assert.equal(ok.artifacts[0].kind, "metadata");
+    assert.deepEqual(await store.require(ok.artifacts[0].id, "metadata"), ok.artifacts[0]);
+    for (const input of [{ body: "[1, 2]" }, { body: "\"text\"" }, { body: "null" }, { body: "{not json" }, { padBytes: 1024 * 1024 }]) {
+      const rec = await run(runner, "meta-job", input);
+      assert.equal(rec.state, "failed", JSON.stringify(input));
+      assert.match(rec.error, /^artifact_invalid: "meta\.json" is not a JSON object of at most 1048576 bytes/);
+    }
+    assert.equal(registeredCount(workspaceDir), 1);
+  });
+
   it("env_job sees only the passthrough names plus the two role-proxy names", async () => {
     const env = {
       PATH: process.env.PATH,

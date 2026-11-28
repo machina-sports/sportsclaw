@@ -177,7 +177,7 @@ describe("approvedJobKinds", () => {
   });
   it("prep: true is kept only on a source-reading kind whose produces are all per-game kinds", async () => {
     const dir = copyPack();
-    const ok = { kind: "p-ok", entry: "echo_job.py", inputSchema: {}, readsSource: true, prep: true, produces: ["clock-map", "event-index", "subject-tracks", "subject-identity"] };
+    const ok = { kind: "p-ok", entry: "echo_job.py", inputSchema: {}, readsSource: true, prep: true, produces: ["clock-map", "event-index", "subject-tracks", "subject-identity", "metadata"] };
     const variants = [
       { ...ok, kind: "p-video", produces: ["event-index", "video"] },
       { ...ok, kind: "p-nosource", readsSource: false },
