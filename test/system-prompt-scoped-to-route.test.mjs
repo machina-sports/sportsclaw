@@ -34,6 +34,17 @@ describe("skill guides follow the route", () => {
   });
 });
 
+describe("conversation language", () => {
+  it("uses user context rather than forcing the language of an ambiguous turn", () => {
+    const prompt = buildSystemPrompt(context({ userPrompt: "Ok?", recentContext: "O Corinthians ainda pode cair?" }));
+    const language = prompt.split("## Language\n")[1]?.split("\n## ")[0] ?? "";
+    assert.match(language, /explicit.*language.*request|explicit.*request.*language/i);
+    assert.match(language, /ambiguous.*(recent|earlier|previous) user/i);
+    assert.match(language, /(?:do not|never).*assistant.*tool/i);
+    assert.doesNotMatch(language, /exact language/i);
+  });
+});
+
 describe("ordinary conversation corrections", () => {
   it("requires acknowledgement and narrow scope outside tool-failure instructions", () => {
     const prompt = buildSystemPrompt(context({userPrompt:"You said previously Real Madrid and Arsenal",recentContext:"Earlier answers contradicted each other about October 27."}));
