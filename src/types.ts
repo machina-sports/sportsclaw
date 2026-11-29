@@ -1161,6 +1161,8 @@ export interface GameState {
   awayScore: number;
   status: "scheduled" | "in_progress" | "final" | "other";
   leader: "home" | "away" | "tie";
+  /** The scoreboard's own status text, e.g. "Q4 2:31" or "88'", when it gives one. */
+  detail?: string;
 }
 
 export type GameEventType = "game_start" | "score_change" | "lead_change" | "final";
