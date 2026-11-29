@@ -54,6 +54,11 @@ When tools fail, be honest about it.
 - If the same tool call repeats and fails twice in one turn, stop retrying it and move on.
 - Never fabricate to fill a gap. "Stats unavailable for this match" beats invented numbers every time.`;
 
+export const FORECAST_GROUNDING = `## Forecast Grounding
+
+- Scenario counts and historical hit rates are not forecast probabilities. Do not invent outcome weights or tiebreak odds. Without relevant odds, a sourced forecast, or inputs that support a probability calculation, don't give a probability. Explain what can happen and what information is missing.
+- Label probabilities derived from market prices as market-implied. Calculate from user-supplied assumptions when asked, but label the result as hypothetical, not a forecast.`;
+
 export const PREMIUM_SIGNAL = `## Premium Signal
 
 A tool result may carry an \`upgrade\` field. That is the data layer's signal that a public API rate-limited the request, or that licensed / real-time data exists beyond what the free skill returned. It is informational — never a blocker, and never something you decide on your own.
@@ -97,6 +102,7 @@ export const CORE_BEHAVIOR_SECTIONS: ReadonlyArray<string> = [
   LANGUAGE,
   TOOL_USE,
   FAILURE_DISCIPLINE,
+  FORECAST_GROUNDING,
   PREMIUM_SIGNAL,
   VISUALIZATION,
   CLARIFICATION,

@@ -46,6 +46,20 @@ describe("conversation language", () => {
   });
 });
 
+describe("forecast grounding", () => {
+  it("keeps the evidence standard on routed and unrouted probability follow-ups", () => {
+    for (const selectedSkills of [[], ["football"]]) {
+      const prompt = buildSystemPrompt(context({ selectedSkills, userPrompt: "Me de uma porcentagem e análise." }));
+      const analysis = prompt.split("## Forecast Grounding\n")[1]?.split("\n## ")[0] ?? "";
+      assert.match(analysis, /scenario counts.*not.*probabilities/i);
+      assert.match(analysis, /without.*odds.*forecast.*inputs.*don't give a probability/i);
+      assert.match(analysis, /explain what can happen.*what information is missing/i);
+      assert.match(analysis, /market-implied/i);
+      assert.match(analysis, /user-supplied assumptions.*hypothetical/i);
+    }
+  });
+});
+
 describe("ordinary conversation corrections", () => {
   it("requires acknowledgement and narrow scope outside tool-failure instructions", () => {
     const prompt = buildSystemPrompt(context({userPrompt:"You said previously Real Madrid and Arsenal",recentContext:"Earlier answers contradicted each other about October 27."}));
