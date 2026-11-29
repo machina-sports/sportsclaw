@@ -166,3 +166,57 @@ describe("a failed LLM route is retried and named events route to their sport", 
     assert.ok(!result.decision.reason.startsWith("Explicit intent detected for: tennis"));
   });
 });
+
+// A 320-question external analysis benchmark: all 16 college-football and NFL questions that
+// said "football" also got the soccer skill (26 extra tools), because the
+// soccer skill is named "football"; and 18 of 20 UFC questions got soccer, F1,
+// tennis or cbb tools after the router correctly answered "no skill".
+describe("a skill named by a shared word, and a router that answers none", () => {
+  const SPORTS = ["football", "nfl", "cfb", "cbb", "f1", "tennis"];
+  const toolSpecs = ["football_get_event_xg", "f1_get_race_results", "cbb_get_team_schedule", "tennis_get_tournament_info"]
+    .map((name) => ({ name, description: "", input_schema: {} }));
+  const answer = (text) => new MockLanguageModelV3({
+    doGenerate: async () => ({
+      content: [{ type: "text", text }],
+      finishReason: { unified: "stop", raw: undefined },
+      usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 }, totalTokens: { total: 2 }, reasoningTokens: { total: undefined } },
+      warnings: [],
+    }),
+  });
+  const routeWith = (prompt, text) => routePromptToSkills({
+    prompt, installedSkills: SPORTS, toolSpecs, model: answer(text), modelId: "mock", provider: "anthropic",
+    config: { routingMode: "soft_lock", routingMaxSkills: 2, routingAllowSpillover: 1, thinkingBudget: 0, tokenBudgets: DEFAULT_TOKEN_BUDGETS },
+  });
+  const NONE = JSON.stringify({ selected_skills: [], mode: "focused", confidence: 0.9, reason: "no installed skill covers UFC" });
+
+  it("'college football' and 'NFL football' do not add soccer", async () => {
+    for (const [q, skill] of [
+      ["Which FBS player rushed for the most yards in the 2025 college football regular season?", "cfb"],
+      ["Which NFL team had the best football record in 2025?", "nfl"],
+    ]) {
+      const result = await routeWith(q, "NOT_JSON");
+      assert.ok(result.decision.selectedSkills.includes(skill), `${q} -> ${result.decision.selectedSkills}`);
+      assert.ok(!result.decision.selectedSkills.includes("football"), `${q} -> ${result.decision.selectedSkills}`);
+    }
+  });
+
+  it("'football' alone still means soccer", async () => {
+    const result = await routeWith("Who scored in the football match between Arsenal and Chelsea?", "NOT_JSON");
+    assert.ok(result.decision.selectedSkills.includes("football"), `${result.decision.selectedSkills}`);
+  });
+
+  it("keeps an empty route instead of picking a sport by tool-name overlap", async () => {
+    for (const q of [
+      "At the most recent UFC event, who won the main event?",
+      "How many UFC bouts with final results did Reinier de Ridder have in 2025?",
+    ]) {
+      const result = await routeWith(q, NONE);
+      assert.deepEqual(result.decision.selectedSkills, [], `${q} -> ${result.decision.selectedSkills}`);
+    }
+  });
+
+  it("still falls back on tool-name overlap when the router call fails", async () => {
+    const result = await routeWith("What does the schedule look like for Duke this week?", "NOT_JSON");
+    assert.deepEqual(result.decision.selectedSkills, ["cbb"]);
+  });
+});

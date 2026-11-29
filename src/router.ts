@@ -93,6 +93,9 @@ const BASE_SKILL_ALIASES: Record<string, string[]> = {
   metadata: ["thesportsdb"],
 };
 
+/** Skills whose name is a word other installed sports also use ("football"). */
+const SHARED_WORD_SKILLS: Record<string, string[]> = { football: ["cfb", "nfl"] };
+
 const SKILL_ALIASES: Record<string, string[]> = { ...BASE_SKILL_ALIASES };
 for (const [skill, teams] of Object.entries(TEAM_ALIASES)) {
   SKILL_ALIASES[skill] = [...(SKILL_ALIASES[skill] ?? []), ...teams];
@@ -300,6 +303,7 @@ async function runLlmRouter(
         "You route sports queries to tool skill domains.",
         "Return STRICT JSON only. No markdown, no prose.",
         "Choose only from allowed skills. Keep selection minimal.",
+        "If no allowed skill covers the sport the prompt asks about, return an empty selected_skills.",
         "If one sport is explicit, mode must be focused.",
         "If prompt is broad/vague, mode may be ambiguous.",
         "Also classify the query intent as one of: live_scores, standings, schedule, odds, best_bets, player_stats, team_stats, news, roster, analysis, prediction, ambiguous.",
@@ -418,6 +422,7 @@ export async function routePromptToSkills(input: RouteInput): Promise<RouteOutco
 
   const skillScore = new Map<string, number>();
   const explicitSkills = new Set<string>();
+  const nameOnlySkills = new Set<string>();
   const memoryScore = new Map<string, number>();
 
   for (const skill of input.installedSkills) {
@@ -427,6 +432,7 @@ export async function routePromptToSkills(input: RouteInput): Promise<RouteOutco
     if (countWordHits(promptNorm, skill) > 0) {
       score += 4;
       explicitSkills.add(skill);
+      nameOnlySkills.add(skill);
     }
 
     for (const alias of SKILL_ALIASES[skill] ?? []) {
@@ -434,6 +440,7 @@ export async function routePromptToSkills(input: RouteInput): Promise<RouteOutco
       if (aliasHits > 0) {
         score += 3 * aliasHits;
         explicitSkills.add(skill);
+        nameOnlySkills.delete(skill);
       }
     }
 
@@ -450,6 +457,15 @@ export async function routePromptToSkills(input: RouteInput): Promise<RouteOutco
       affinity += countWordHits(fanProfile, alias);
     }
     memoryScore.set(skill, affinity);
+  }
+
+  // A skill named by a shared word is only explicit when no other sport that
+  // uses the word is named: "college football" and "NFL football" are not soccer.
+  for (const [skill, others] of Object.entries(SHARED_WORD_SKILLS)) {
+    if (nameOnlySkills.has(skill) && others.some((other) => explicitSkills.has(other))) {
+      explicitSkills.delete(skill);
+      skillScore.set(skill, (skillScore.get(skill) ?? 0) - 4);
+    }
   }
 
   const rankedDeterministic = Array.from(skillScore.entries())
@@ -527,7 +543,11 @@ export async function routePromptToSkills(input: RouteInput): Promise<RouteOutco
       primarySkills.push(memorySkill);
     }
   } else if (selected.size === 0) {
-    const fallback = rankedDeterministic.find((skill) => skillScore.get(skill)! > 0);
+    // Tool-name overlap stands in for a failed router call only. A router that
+    // answered "none" is kept: overlap sent UFC questions to soccer's event tools.
+    const fallback = llmSucceeded
+      ? undefined
+      : rankedDeterministic.find((skill) => skillScore.get(skill)! > 0);
     if (fallback) {
       selected.add(fallback);
       mode = "focused";
