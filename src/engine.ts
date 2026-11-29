@@ -2011,7 +2011,7 @@ export class sportsclawEngine {
     // A misconfigured deployment policy refuses before any verifier is called.
     if (
       settings.diagnostics.includes("invalid_generativeAction") ||
-      (settings.provider === "jev" && settings.diagnostics.includes("invalid_publicToolNames"))
+      (settings.provider !== "generative" && settings.diagnostics.includes("invalid_publicToolNames"))
     ) {
       if (this.config.verbose) console.error("[sportsclaw] invalid evidence setting; refusing to verify");
       return unavailable;
@@ -2047,10 +2047,10 @@ export class sportsclawEngine {
     /** Set when admitted Jev mode routes a source-free report to the primary checker below. */
     let sourceFreeReceipt: EvidenceVerificationReceipt | undefined;
     const startedAt = Date.now();
-    if (settings.provider === "jev") {
+    if (settings.provider !== "generative") {
       if (!settings.enabled) {
         this.recordEvidenceReceipt({
-          provider: "jev", requestedModel: settings.model, status: "blocked",
+          provider: settings.provider, requestedModel: settings.model, status: "blocked",
           reasonCode: settings.reasonCode ?? "disabled", latencyMs: 0,
           questionCount: 0, fallbackUsed: false, recheck: params.correctionAttempted === true,
         });
@@ -2064,7 +2064,7 @@ export class sportsclawEngine {
         // fall back: the same material must not reach another verifier instead.
         const blocked = (reasonCode: string): string => {
           this.recordEvidenceReceipt({
-            provider: "jev", requestedModel: settings.model, status: "blocked", reasonCode, latencyMs: 0,
+            provider: settings.provider, requestedModel: settings.model, status: "blocked", reasonCode, latencyMs: 0,
             questionCount: 0, fallbackUsed: false, recheck: params.correctionAttempted === true,
           });
           return params.correctionAttempted ? unavailable : unverified(reasonCode);
@@ -2287,7 +2287,7 @@ export class sportsclawEngine {
         }
         if (params.correctionAttempted) return unavailable;
         // The existing single correction; its recheck runs the factual check, then this review.
-        if (settings.provider === "jev" || strict || settings.generativeAction === "correct") return await correctAndRecheck(mismatches);
+        if (settings.provider !== "generative" || strict || settings.generativeAction === "correct") return await correctAndRecheck(mismatches);
         if (this._verifyNotes) this._verifyNotes.flagged = mismatches.map((d) => stripInternalEvidenceArtifacts(d.claim).slice(0, 300));
         return draft;
       } catch (e) {
@@ -2329,7 +2329,7 @@ export class sportsclawEngine {
       if (settings.generativeAction === "correct") return await correctAndRecheck(actionable);
       // Public-data mode never keeps a flagged draft: the Jev path keeps its own
       // correct-and-recheck for the source-free check it routed here; otherwise refuse.
-      if (strict) return settings.provider === "jev" ? await correctAndRecheck(actionable) : unavailable;
+      if (strict) return settings.provider !== "generative" ? await correctAndRecheck(actionable) : unavailable;
 
       if (this.config.verbose) {
         console.error(
@@ -6573,8 +6573,8 @@ export class sportsclawEngine {
     // cloud consent; never when the enabled Jev verifier is the one checker for
     // the turn, which gets the failed sources itself.
     const verifierSettings = resolveEvidenceVerifierSettings(this.config.evidenceVerifier);
-    const jevCovers = verifierSettings.provider === "jev" && verifierSettings.enabled;
-    const checkerCoversFailures = jevCovers || (successes.length > 0 && verifierSettings.provider !== "jev");
+    const decisionCovers = verifierSettings.provider !== "generative" && verifierSettings.enabled;
+    const checkerCoversFailures = decisionCovers || (successes.length > 0 && verifierSettings.provider === "generative");
     if (netFailures.length > 0 && !checkerCoversFailures) {
       responseText = await this.applyEvidenceGate({
         userPrompt: sanitizedPrompt,
@@ -6595,7 +6595,7 @@ export class sportsclawEngine {
     // A captured document is always judged by the configured checker, even
     // when no tool ran; plain chat with no evidence makes no check unless a
     // public data pool is approved, where source-free prose is checked too.
-    if (successes.length > 0 || (jevCovers && netFailures.length > 0) || capturedArtifact || this.publicDataMode()) {
+    if (successes.length > 0 || (decisionCovers && netFailures.length > 0) || capturedArtifact || this.publicDataMode()) {
       const successIds = new Set(succeededExternalTools.keys());
       const toolOutputs = this.collectToolOutputSnippets(
         result.steps as Array<{

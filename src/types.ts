@@ -550,7 +550,7 @@ export interface SkillRoutingMeta {
 // ---------------------------------------------------------------------------
 
 /** Decision providers are separate from LLMProvider: they never answer a user. */
-export type EvidenceVerifierProvider = "generative" | "jev";
+export type EvidenceVerifierProvider = "generative" | "jev" | "gemini";
 
 /** Opt-in settings for the evidence verifier. Every field has a safe default. */
 export interface EvidenceVerifierConfig {

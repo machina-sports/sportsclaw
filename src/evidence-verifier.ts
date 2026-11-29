@@ -28,6 +28,7 @@ import {
   type ChoiceQuestion,
   type DecisionTransport,
 } from "./decision-client.js";
+import { GeminiDecisionClient } from "./gemini-decision-client.js";
 import { decide as runTypedDecision } from "./inference/decide.js";
 import type {
   EvidenceChoiceLabel,
@@ -57,8 +58,17 @@ const DEFAULT_TIMEOUT_MS = 8_000;
 const MIN_TIMEOUT_MS = 250;
 const MAX_TIMEOUT_MS = 60_000;
 const DEFAULT_CONFIDENCE = 0.9;
+/**
+ * Gemini Decisions reports lower confidences than Jev for the same choices. On
+ * 30 labelled answers (12 real pilot answers, 18 with one injected unsupported
+ * claim; 3 runs each) no threshold let a bad answer through or flagged a good
+ * one; 0.9 left half the good answers inconclusive, 0.7 verified 83%.
+ */
+const GEMINI_DEFAULT_CONFIDENCE = 0.7;
 const MIN_CONFIDENCE = 0.5;
 const MODEL_PATTERN = /^jev-\d+\.\d+\.\d+$/;
+const GEMINI_MODEL = "gemini-decision-1";
+const GEMINI_MODEL_PATTERN = /^gemini-decision-[a-z0-9][a-z0-9.-]*$/;
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -100,16 +110,17 @@ export function resolveEvidenceVerifierSettings(
     return raw;
   };
 
-  const provider = pick("provider", config?.provider, env.SPORTSCLAW_EVIDENCE_VERIFIER, ["generative", "jev"] as const, "generative");
+  const provider = pick("provider", config?.provider, env.SPORTSCLAW_EVIDENCE_VERIFIER, ["generative", "jev", "gemini"] as const, "generative");
+  const gemini = provider === "gemini";
   const dataPolicy = pick("dataPolicy", config?.dataPolicy, env.SPORTSCLAW_EVIDENCE_DATA_POLICY, ["local_only", "cloud_allowed"] as const, "local_only");
   // An invalid action is reported here and refused by the engine before any
   // verifier call: silently retaining would hide a deployment misconfiguration.
   const generativeAction = pick("generativeAction", config?.generativeAction, env.SPORTSCLAW_EVIDENCE_ACTION, ["retain", "correct"] as const, "retain");
 
   const rawModel = (config?.model ?? env.SPORTSCLAW_EVIDENCE_MODEL)?.trim();
-  let model = DEFAULT_JEV_MODEL;
+  let model = gemini ? GEMINI_MODEL : DEFAULT_JEV_MODEL;
   if (rawModel) {
-    if (MODEL_PATTERN.test(rawModel)) model = rawModel;
+    if ((gemini ? GEMINI_MODEL_PATTERN : MODEL_PATTERN).test(rawModel)) model = rawModel;
     else diagnostics.push("invalid_model");
   }
 
@@ -143,13 +154,13 @@ export function resolveEvidenceVerifierSettings(
     model,
     publicToolNames,
     timeoutMs: number("timeoutMs", config?.timeoutMs, env.SPORTSCLAW_EVIDENCE_TIMEOUT_MS, MIN_TIMEOUT_MS, MAX_TIMEOUT_MS, DEFAULT_TIMEOUT_MS),
-    confidenceThreshold: number("confidenceThreshold", config?.confidenceThreshold, env.SPORTSCLAW_EVIDENCE_CONFIDENCE, MIN_CONFIDENCE, 1, DEFAULT_CONFIDENCE),
+    confidenceThreshold: number("confidenceThreshold", config?.confidenceThreshold, env.SPORTSCLAW_EVIDENCE_CONFIDENCE, MIN_CONFIDENCE, 1, gemini ? GEMINI_DEFAULT_CONFIDENCE : DEFAULT_CONFIDENCE),
     fallbackToGenerative,
     generativeAction,
     // Cloud consent is explicit: local_only stops here, before any credential
     // read or network access.
-    enabled: provider === "jev" && dataPolicy === "cloud_allowed",
-    reasonCode: provider === "jev" && dataPolicy !== "cloud_allowed" ? "local_only" : undefined,
+    enabled: provider !== "generative" && dataPolicy === "cloud_allowed",
+    reasonCode: provider !== "generative" && dataPolicy !== "cloud_allowed" ? "local_only" : undefined,
     diagnostics,
   };
 }
@@ -369,7 +380,7 @@ export async function runJevDecision(params: {
     reasonCode,
     contradicted: [],
     receipt: {
-      provider: "jev",
+      provider: settings.provider,
       requestedModel: settings.model,
       /** Filled in only from a validated response that matched the request. */
       model: undefined,
@@ -391,15 +402,16 @@ export async function runJevDecision(params: {
   // credential read or network access.
   if (!settings.enabled) return receipt("unavailable", settings.reasonCode ?? "disabled");
 
-  let client: JevDecisionClient;
+  let client: JevDecisionClient | GeminiDecisionClient;
   try {
-    client = new JevDecisionClient({
+    const config = {
       dataPolicy: settings.dataPolicy,
       model: settings.model,
       timeoutMs: settings.timeoutMs,
       transport: params.transport,
       env: params.env,
-    });
+    };
+    client = settings.provider === "gemini" ? new GeminiDecisionClient(config) : new JevDecisionClient(config);
   } catch {
     // Only reachable when hand-built settings bypass the resolver.
     return receipt("unavailable", "invalid_settings");
