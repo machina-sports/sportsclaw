@@ -120,6 +120,17 @@ describe("Gemini decision routing", () => {
     assert.deepEqual(result.decision.selectedSkills, []);
   });
 
+  it("falls through when Gemini selects only a helper skill and no sport", async () => {
+    // Candidates follow installedSkills order: index 2 is polymarket.
+    const { transport } = geminiTransport([2]);
+    const model = answeringModel(["nhl"]);
+    const result = await route("What is Polymarket's price for the 2026 Stanley Cup champion?", ["nba", "nhl", "polymarket"], {
+      provider: "gemini", dataPolicy: "cloud_allowed", env: { GEMINI_API_KEY: "test-key" }, transport,
+    }, model);
+    assert.equal(model.doGenerateCalls.length, 1);
+    assert.ok(result.decision.selectedSkills.includes("nhl"), `${result.decision.selectedSkills}`);
+  });
+
   it("sends nothing and reads no credential without cloud consent", async () => {
     const env = Object.defineProperty({}, "GEMINI_API_KEY", {
       get() {
