@@ -69,6 +69,20 @@ describe("forecast grounding", () => {
   });
 });
 
+describe("status follow-ups", () => {
+  it("does not advertise scheduling when no scheduling tool is offered", () => {
+    const prompt = buildSystemPrompt(context({ selectedSkills: ["nhl"], toolSpecs: [], userPrompt: "Then what would you actually tell me before puck drop?" }));
+    assert.doesNotMatch(prompt, /`schedule_task`|recurring notifications/i);
+  });
+
+  it("keeps offered scheduling visible without a second capability claim", () => {
+    const prompt = buildSystemPrompt(context({ toolSpecs: [{ name: "schedule_task", description: "Schedule a task", input_schema: {} }] }));
+    assert.match(prompt, /## Available Tools\n[\s\S]*\bschedule_task\b/);
+    assert.doesNotMatch(prompt.split("## Available Tools")[0], /\bschedule_task\b/);
+  });
+
+});
+
 describe("ordinary conversation corrections", () => {
   it("requires acknowledgement and narrow scope outside tool-failure instructions", () => {
     const prompt = buildSystemPrompt(context({userPrompt:"You said previously Real Madrid and Arsenal",recentContext:"Earlier answers contradicted each other about October 27."}));

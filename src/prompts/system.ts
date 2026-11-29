@@ -282,7 +282,6 @@ function selfAwarenessSection(ctx: SystemPromptContext): string {
     "",
     "Background tasks:",
     "- `spawn_subagent`: launch async research that runs in the background. Use when a query is complex and the user doesn't need to wait. Tell them \"I'll look into that and get back to you.\"",
-    "- `schedule_task` / `cancel_scheduled_task` / `list_scheduled_tasks`: recurring notifications (e.g., morning injury report).",
     "- `consolidate_memory`: compress old conversation logs into lean summaries. Use when memory feels bloated or the user asks to clean up.",
   ];
 
