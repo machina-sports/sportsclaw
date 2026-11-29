@@ -90,6 +90,7 @@ const BASE_SKILL_ALIASES: Record<string, string[]> = {
   golf: ["pga tour", "lpga", "ryder cup"],
   volleyball: ["nevobo"],
   xctf: ["tfrrs"],
+  mma: ["ufc", "mixed martial arts", "contender series"],
   metadata: ["thesportsdb"],
 };
 
