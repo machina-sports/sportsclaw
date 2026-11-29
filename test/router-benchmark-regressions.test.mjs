@@ -167,10 +167,10 @@ describe("a failed LLM route is retried and named events route to their sport", 
   });
 });
 
-// A 320-question external analysis benchmark: all 16 college-football and NFL questions that
-// said "football" also got the soccer skill (26 extra tools), because the
-// soccer skill is named "football"; and 18 of 20 UFC questions got soccer, F1,
-// tennis or cbb tools after the router correctly answered "no skill".
+// Routing replay: every college-football and NFL question that said "football"
+// also got the soccer skill (26 extra tools), because the soccer skill is named
+// "football"; and UFC questions got soccer, F1, tennis or cbb tools after the
+// router correctly answered "no skill".
 describe("a skill named by a shared word, and a router that answers none", () => {
   const SPORTS = ["football", "nfl", "cfb", "cbb", "f1", "tennis"];
   const toolSpecs = ["football_get_event_xg", "f1_get_race_results", "cbb_get_team_schedule", "tennis_get_tournament_info"]
