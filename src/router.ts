@@ -400,11 +400,16 @@ export async function routePromptToSkills(input: RouteInput): Promise<RouteOutco
   const helperSkills = new Set([...inferHelperSkills(promptNorm, installedSet), ...seededSkills]);
 
   // --- Opt-in decision routing -------------------------------------------
-  // Replaces the generative router call entirely: one decision, no fallback,
-  // and no fan-profile affinity feeding the route. Off unless configured.
+  // Jev replaces the generative router call entirely: one decision, no
+  // fallback, and no fan-profile affinity feeding the route. Gemini Decisions
+  // is a fast first pass instead: any outcome but a selection falls through to
+  // the generative router below. On an 855-prompt routing eval that kept
+  // recall at 99.5% with a median of 551 ms, against 2.3 s for the generative
+  // router alone; Gemini Decisions alone left 5% of answerable prompts empty.
+  // Off unless configured.
   const routingSettings = resolveSkillRoutingSettings(input.config.routing);
-  if (routingSettings.provider === "jev" || routingSettings.diagnostics.length > 0) {
-    return routeSkillsWithJev(
+  if (routingSettings.provider !== "generative" || routingSettings.diagnostics.length > 0) {
+    const decided = await routeSkillsWithJev(
       {
         prompt: input.prompt,
         installedSkills: input.installedSkills,
@@ -415,6 +420,9 @@ export async function routePromptToSkills(input: RouteInput): Promise<RouteOutco
       },
       routingSettings
     );
+    const geminiFallsThrough =
+      routingSettings.provider === "gemini" && decided.meta.routing?.status !== "selected" && !input.abortSignal?.aborted;
+    if (!geminiFallsThrough) return decided;
   }
 
   const fanProfile = extractFanProfileSection(input.memoryBlock);

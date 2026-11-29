@@ -39,13 +39,14 @@ import {
   type DecisionReceipt,
   type DecisionTransport,
 } from "../decision-client.js";
+import { GeminiDecisionClient } from "../gemini-decision-client.js";
 import { decide as runDecision } from "../inference/decide.js";
 
 // ---------------------------------------------------------------------------
 // Public surface
 // ---------------------------------------------------------------------------
 
-export type RoutingProvider = "deterministic" | "jev";
+export type RoutingProvider = "deterministic" | "jev" | "gemini";
 
 /**
  * What the model judges capabilities against. `whole_request` (the default)
@@ -220,7 +221,9 @@ export class CapabilityRouter {
   readonly marginThreshold: number;
   readonly maxSelected: number;
   readonly scope: RoutingScope;
-  private readonly client: JevDecisionClient;
+  private readonly client: JevDecisionClient | GeminiDecisionClient;
+  /** The decision provider a model answer comes from. */
+  private readonly decisionSource: "jev" | "gemini";
 
   /**
    * Invalid configuration throws here, where the developer who wrote it can see
@@ -237,8 +240,8 @@ export class CapabilityRouter {
       }
     }
     const provider = config.provider ?? "deterministic";
-    if (provider !== "deterministic" && provider !== "jev") {
-      throw new TypeError("Invalid provider: expected deterministic or jev");
+    if (provider !== "deterministic" && provider !== "jev" && provider !== "gemini") {
+      throw new TypeError("Invalid provider: expected deterministic, jev or gemini");
     }
     this.provider = provider;
     const scope = config.scope ?? "whole_request";
@@ -261,13 +264,15 @@ export class CapabilityRouter {
     this.maxSelected = maxSelected;
     // The client owns dataPolicy/model/timeout validation and throws the same
     // way, so an invalid value is reported once, at construction.
-    this.client = new JevDecisionClient({
+    const clientConfig = {
       dataPolicy: config.dataPolicy,
       model: config.model,
       timeoutMs: config.timeoutMs,
       transport: config.transport,
       env: config.env,
-    });
+    };
+    this.decisionSource = provider === "gemini" ? "gemini" : "jev";
+    this.client = provider === "gemini" ? new GeminiDecisionClient(clientConfig) : new JevDecisionClient(clientConfig);
     this.dataPolicy = this.client.dataPolicy;
     this.model = this.client.model;
   }
@@ -310,16 +315,16 @@ export class CapabilityRouter {
     const result = await runDecision(
       { purpose: "capability_routing" },
       this.client,
-      { state: buildState(snapshot), questions: buildQuestions(snapshot, this.scope) },
+      { state: buildState(snapshot), questions: buildQuestions(snapshot, this.scope, this.provider) },
       { abortSignal: options.abortSignal }
     );
     if (options.abortSignal?.aborted) {
-      return { status: "unavailable", reasonCode: "aborted", source: "jev" };
+      return { status: "unavailable", reasonCode: "aborted", source: this.decisionSource };
     }
     if (!result.ok) {
       // A provider failure is exactly that: never `unsupported`, never a
       // selection, and never a second attempt against another provider.
-      return { status: "unavailable", reasonCode: result.reasonCode, source: "jev", receipt: result.receipt };
+      return { status: "unavailable", reasonCode: result.reasonCode, source: this.decisionSource, receipt: result.receipt };
     }
     return this.interpret(snapshot, result.answers, result.model, result.receipt);
   }
@@ -338,10 +343,10 @@ export class CapabilityRouter {
     // narrows the union without trusting it twice.
     const top = answers[DISPOSITION_ID];
     if (!top || top.type !== "choice") {
-      return { status: "unavailable", reasonCode: "answer_type_mismatch", source: "jev", model, receipt };
+      return { status: "unavailable", reasonCode: "answer_type_mismatch", source: this.decisionSource, model, receipt };
     }
     const margin = probabilityMargin(top);
-    const base = { source: "jev" as const, confidence: top.confidence, margin, model, receipt };
+    const base = { source: this.decisionSource, confidence: top.confidence, margin, model, receipt };
     if (this.scope === "external_inputs") return this.advise(snapshot, answers, base);
 
     const insufficient = this.insufficient(top.confidence, margin);
@@ -356,7 +361,7 @@ export class CapabilityRouter {
     for (const candidate of snapshot.candidates) {
       const requirement = answers[candidate.ref];
       if (!requirement || requirement.type !== "choice") {
-        return { status: "unavailable", reasonCode: "answer_type_mismatch", source: "jev", model, receipt };
+        return { status: "unavailable", reasonCode: "answer_type_mismatch", source: this.decisionSource, model, receipt };
       }
       // Every capability answer feeds the selection, so any one of them being
       // unknown or unconfident makes the whole set unsafe to act on.
@@ -400,14 +405,14 @@ export class CapabilityRouter {
   private advise(
     snapshot: RequestSnapshot,
     answers: Record<string, DecisionAnswer>,
-    base: { source: "jev"; confidence: number; margin: number; model: string; receipt: DecisionReceipt }
+    base: { source: "jev" | "gemini"; confidence: number; margin: number; model: string; receipt: DecisionReceipt }
   ): RoutingOutcome {
     const required: Array<{ id: string; index: number; probability: number; answer: ChoiceAnswer }> = [];
     for (let index = 0; index < snapshot.candidates.length; index++) {
       const candidate = snapshot.candidates[index];
       const answer = answers[candidate.ref];
       if (!answer || answer.type !== "choice") {
-        return { status: "unavailable", reasonCode: "answer_type_mismatch", source: "jev", model: base.model, receipt: base.receipt };
+        return { status: "unavailable", reasonCode: "answer_type_mismatch", source: this.decisionSource, model: base.model, receipt: base.receipt };
       }
       if (answer.choice === "required") {
         required.push({ id: candidate.id, index, probability: answer.probabilities.required ?? 0, answer });
@@ -589,6 +594,15 @@ const EXTERNAL_INPUTS_POLICY =
   "Include means membership in that chosen set, not individual indispensability: do not exclude all interchangeable alternatives. " +
   "When the request needs no external input, the chosen set is empty.";
 
+/**
+ * Added for the Gemini provider only: on a 855-prompt routing eval it answered
+ * "no external input" for 11% of answerable data questions ("Who won the 2026
+ * FIFA World Cup?"), treating facts it might recall as present. Jev keeps the
+ * policy above unchanged.
+ */
+const RECALLED_FACTS_ARE_MISSING =
+  "Facts about real-world events, results, statistics, rankings, schedules, records, awards or people are data the state does not contain, even when they might be recalled from memory.";
+
 const DISPOSITION_CRITERIA: Record<RoutingScope, Record<string, string>> = {
   whole_request: {
     select: "At least one supplied capability is required to handle the request.",
@@ -610,8 +624,13 @@ const DISPOSITION_CRITERIA: Record<RoutingScope, Record<string, string>> = {
  * One disposition question plus one question per capability — never a powerset
  * of combinations, so the question count stays `candidates + 1`.
  */
-function buildQuestions(snapshot: RequestSnapshot, scope: RoutingScope): Record<string, ChoiceQuestion> {
-  const policy = scope === "external_inputs" ? EXTERNAL_INPUTS_POLICY : SELECTION_POLICY;
+function buildQuestions(
+  snapshot: RequestSnapshot,
+  scope: RoutingScope,
+  provider: RoutingProvider
+): Record<string, ChoiceQuestion> {
+  const base = scope === "external_inputs" ? EXTERNAL_INPUTS_POLICY : SELECTION_POLICY;
+  const policy = provider === "gemini" ? `${base} ${RECALLED_FACTS_ARE_MISSING}` : base;
   const questions: Record<string, ChoiceQuestion> = {
     [DISPOSITION_ID]: {
       type: "choice",

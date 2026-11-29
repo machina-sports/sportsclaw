@@ -1798,10 +1798,10 @@ export class sportsclawEngine {
     return { maxOutputTokens: CHECKER_OUTPUT_TOKENS + thinking, ...(opts ? { providerOptions: opts } : {}) };
   }
 
-  /** True when the operator approved a public data pool for Jev advisory routing. */
+  /** True when the operator approved a public data pool for decision-model (Jev or Gemini) advisory routing. */
   private publicDataMode(): boolean {
     const routing = resolveSkillRoutingSettings(this.config.routing);
-    return routing.provider === "jev" && routing.publicDataTools.length > 0;
+    return routing.provider !== "generative" && routing.publicDataTools.length > 0;
   }
 
   /**
@@ -5741,7 +5741,7 @@ export class sportsclawEngine {
     const approvedPool = poolSettings.publicDataTools;
     const skillToolNames = new Set(approvedPool.length > 0 ? this.registry.getAllToolSpecs().map((spec) => spec.name) : []);
     const invalidPool = poolSettings.diagnostics.includes("invalid_publicDataTools") ||
-      (approvedPool.length > 0 && poolSettings.provider !== "jev") || approvedPool.some((name) =>
+      (approvedPool.length > 0 && poolSettings.provider === "generative") || approvedPool.some((name) =>
       name.startsWith("mcp__") || !skillToolNames.has(name) || this.registry.getSkillName(name) === undefined);
     if (invalidPool || (routingOutcome && routingOutcome.status !== "selected" && !noTools)) {
       if (this.config.verbose) {
