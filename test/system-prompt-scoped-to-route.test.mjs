@@ -38,7 +38,8 @@ describe("conversation language", () => {
   it("uses user context rather than forcing the language of an ambiguous turn", () => {
     const prompt = buildSystemPrompt(context({ userPrompt: "Ok?", recentContext: "O Corinthians ainda pode cair?" }));
     const language = prompt.split("## Language\n")[1]?.split("\n## ")[0] ?? "";
-    assert.match(language, /explicit.*language.*request|explicit.*request.*language/i);
+    assert.match(language, /mandatory.*language[\s\S]*explicit.*language.*request/i);
+    assert.match(language, /explicitly set language preference\. If none, use the language/i);
     assert.match(language, /ambiguous.*(recent|earlier|previous) user/i);
     assert.match(language, /(?:do not|never).*assistant.*tool/i);
     assert.doesNotMatch(language, /exact language/i);
