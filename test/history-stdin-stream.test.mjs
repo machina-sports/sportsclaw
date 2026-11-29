@@ -51,6 +51,15 @@ const argv = JSON.parse(process.env.SC_TEST_ARGV);
 delete process.env.SC_TEST_CLI;
 delete process.env.SC_TEST_ARGV;
 await import(pathToFileURL(cli).href);
+if (process.env.SC_TEST_LARGE_ERROR) {
+  const write = process.stdout.write.bind(process.stdout);
+  process.stdout.write = (chunk, ...args) => {
+    if (typeof chunk === "string" && chunk.startsWith('{"type":"error"')) {
+      chunk = JSON.stringify({ ...JSON.parse(chunk), padding: "x".repeat(2_000_000) }) + "\\n";
+    }
+    return write(chunk, ...args);
+  };
+}
 process.stderr.write(${JSON.stringify(READY + "\n")});
 process.argv = [process.execPath, cli, ...argv];
 await import(pathToFileURL(cli).href + "?entrypoint");
@@ -94,11 +103,11 @@ const ndjson = (text) =>
  * starting only after the child reports its imports are done, then ends stdin.
  * Without `chunks`, stdin stays open and untouched until the child exits.
  */
-function runCli(args, chunks) {
+function runCli(args, chunks, extraEnv = {}) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, ["--input-type=module", "-e", WRAPPER], {
       cwd: home,
-      env: { ...childEnv, SC_TEST_CLI: CLI, SC_TEST_ARGV: JSON.stringify(args) },
+      env: { ...childEnv, ...extraEnv, SC_TEST_CLI: CLI, SC_TEST_ARGV: JSON.stringify(args) },
       stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout = "";
@@ -186,6 +195,14 @@ describe("CLI --history-stdin reads a fragmented pipe to EOF", { timeout: 60_000
 
     assertReachedCredentials(result);
     assert.deepEqual(result.stdinErrors, []);
+  });
+
+  it("flushes the terminal error when it exceeds the stdout pipe buffer", async () => {
+    const result = await runCli([...PROMPT, "--json"], undefined, { SC_TEST_LARGE_ERROR: "1" });
+    assert.equal(result.code, 1);
+    const event = ndjson(result.stdout).find(({ type }) => type === "error");
+    assert.match(event?.error ?? "", /No credentials configured/);
+    assert.equal(event.padding.length, 2_000_000);
   });
 
   it("--history-stdin outside caller mode fails without waiting on an open stdin", async () => {

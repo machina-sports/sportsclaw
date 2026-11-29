@@ -586,7 +586,7 @@ async def query_stream(request: web.Request) -> web.StreamResponse:
     cmd = _build_cmd(body)
     env = _build_env(body)
 
-    log(f"stream: user={user_id} prompt={prompt[:80]}")
+    log(f"stream: request prompt_chars={len(prompt)}")
 
     response = web.StreamResponse(
         status=200,
@@ -682,17 +682,14 @@ async def query_sync(request: web.Request) -> web.Response:
     # Validated by query_guard. Market questions and prices never reach the logs.
     market_input = body.get("market")
 
-    if slip_input is None:
-        log(f"sync: user={user_id} prompt={prompt[:80]}")
-    else:
-        log(f"sync: slip request prompt_chars={len(prompt)}")
+    log(f"sync: request prompt_chars={len(prompt)} caller_history={'history' in body}")
 
     try:
         stdout_bytes, stderr_bytes, returncode = await buffered(cmd, env, timeout, stdin)
         elapsed_ms = int((time.monotonic() - started_at) * 1000)
 
         stdout_text = stdout_bytes.decode() if stdout_bytes else ""
-        stderr_text = stderr_bytes.decode().strip() if stderr_bytes else ""
+
 
         log(f"sync: stdout={len(stdout_bytes)} bytes, "
             f"stderr={len(stderr_bytes)} bytes, "
