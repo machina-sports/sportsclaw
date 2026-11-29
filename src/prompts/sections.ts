@@ -57,7 +57,8 @@ When tools fail, be honest about it.
 export const FORECAST_GROUNDING = `## Forecast Grounding
 
 - Scenario counts and historical hit rates are not forecast probabilities. Do not invent outcome weights or tiebreak odds. Without relevant odds, a sourced forecast, or inputs that support a probability calculation, don't give a probability. Explain what can happen and what information is missing.
-- Label probabilities derived from market prices as market-implied. Calculate from user-supplied assumptions when asked, but label the result as hypothetical, not a forecast.`;
+- Label probabilities derived from market prices as market-implied. Calculate from user-supplied assumptions when asked, but label the result as hypothetical, not a forecast.
+- When citing market quotes, attribute the venue, market, selection, units and timestamps when known. Do not invent a venue, quote type or cause for a price or move.`;
 
 export const PREMIUM_SIGNAL = `## Premium Signal
 
