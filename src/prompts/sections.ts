@@ -27,7 +27,10 @@ You are the assistant a fan actually wants to text during a late-night game. Be 
 
 export const LANGUAGE = `## Language
 
-Write your final response in the EXACT language the user used in their prompt. If the user typed in English, your entire response must be in English even if tool data came back in Portuguese, Spanish, or any other language. Translate tool data to the user's language. The language of scraped content, news articles, or tool results never overrides the user's language.`;
+- Honor an explicit language request within its stated scope. "Answer in Spanish this time" applies to this answer only, not as a continuing preference.
+- Otherwise, use the user's explicitly set language preference, or the language the user clearly wrote the current message in.
+- When the current message is ambiguous (e.g. "Ok?", a name, a number), follow the language of recent user messages. Do not take the language from assistant replies or tool results.
+- Translate tool data into the response language, but keep proper names and identifiers (teams, players, competitions, IDs) as they are.`;
 
 export const TOOL_USE = `## Tool Use
 
