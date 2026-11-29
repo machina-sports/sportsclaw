@@ -70,6 +70,9 @@ class _Input:
     def close(self):
         pass
 
+    async def wait_closed(self):
+        pass
+
 
 class _Proc:
     def __init__(self, stdout):
@@ -132,6 +135,17 @@ class HostedHistoryRelayTest(unittest.IsolatedAsyncioTestCase):
         for entry in PRIOR:
             self.assertNotIn(entry["content"], argv)
             self.assertNotIn(entry["content"], env_text)
+
+    async def test_query_diagnostics_do_not_log_prompt_or_user_id(self):
+        for path in ("/api/query/sync", "/api/query"):
+            with self.subTest(path=path), mock.patch.object(relay_server, "log") as log:
+                response = await self.client.post(path, headers=AUTH, json={
+                    "prompt": "private-prompt-marker", "user_id": "private-user-marker",
+                })
+                self.assertEqual(response.status, 200)
+                await response.read()
+                self.assertNotIn("private-prompt-marker", str(log.call_args_list))
+                self.assertNotIn("private-user-marker", str(log.call_args_list))
 
     # -- run steps -------------------------------------------------------
 

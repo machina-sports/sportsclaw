@@ -2384,6 +2384,14 @@ function emitNdjson(event: Record<string, unknown>): void {
   process.stdout.write(JSON.stringify(event) + "\n");
 }
 
+// Explicit exit can truncate async writes to a pipe, even on failure.
+async function exitAfterStdoutDrain(code: number): Promise<never> {
+  if (process.stdout.writableNeedDrain) {
+    await new Promise<void>((resolve) => process.stdout.once("drain", resolve));
+  }
+  process.exit(code);
+}
+
 export function buildOneShotRunOptions(params: {
   historyMode?: RunOptions["historyMode"];
   sessionId?: RunOptions["sessionId"];
@@ -2823,7 +2831,7 @@ async function cmdQuery(args: string[]): Promise<void> {
   if (!hasUsableAuth(resolved)) {
     if (forceJson || !process.stdout.isTTY) {
       emitNdjson({ type: "error", error: missingAuthMessage(resolved) });
-      process.exit(1);
+      await exitAfterStdoutDrain(1);
     }
     await runConfigFlow();
     resolved = applyConfigToEnv();
@@ -2956,17 +2964,7 @@ async function cmdQuery(args: string[]): Promise<void> {
       }
       await emitManifest();
       emitNdjson(oneShotResultEvent(formatted.text, slipResult, artifactResult, marketResult));
-      // Wait for stdout to drain before exiting — process.stdout.write() to
-      // a pipe is async and process.exit() would truncate unflushed data
-      // (e.g. large base64 image lines that exceed the 64KB pipe buffer).
-      await new Promise<void>((resolve) => {
-        if (process.stdout.writableNeedDrain) {
-          process.stdout.once("drain", resolve);
-        } else {
-          resolve();
-        }
-      });
-      process.exit(0);
+      await exitAfterStdoutDrain(0);
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : String(error);
       try {
@@ -2975,7 +2973,7 @@ async function cmdQuery(args: string[]): Promise<void> {
         // the error line below is what matters
       }
       emitNdjson({ type: "error", error: msg });
-      process.exit(1);
+      await exitAfterStdoutDrain(1);
     }
   } else if (verbose) {
     // Verbose mode: no spinner, raw console.error logs
