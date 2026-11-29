@@ -303,7 +303,7 @@ async function runLlmRouter(
         "You route sports queries to tool skill domains.",
         "Return STRICT JSON only. No markdown, no prose.",
         "Choose only from allowed skills. Keep selection minimal.",
-        "Return an empty selected_skills only when the prompt names a sport no allowed skill covers (e.g. MMA, boxing, esports). When the sport is not named, choose the most likely skill.",
+        "Return an empty selected_skills only when the prompt names a sport no allowed skill covers (e.g. boxing, rugby, esports). When the sport is not named, choose the most likely skill.",
         "If one sport is explicit, mode must be focused.",
         "If prompt is broad/vague, mode may be ambiguous.",
         "Also classify the query intent as one of: live_scores, standings, schedule, odds, best_bets, player_stats, team_stats, news, roster, analysis, prediction, ambiguous.",
