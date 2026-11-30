@@ -122,6 +122,33 @@ describe("the engine's chat model as the brain role", () => {
     assert.equal(await answering(503, "upstream overloaded", /overloaded/), 9);
   });
 
+  it("tries a rate-limited brain call as many more times as the role's maxRetries says", async () => {
+    const limited = async (extra) => {
+      let requests = 0;
+      const server = http.createServer((req, res) => {
+        requests++;
+        req.resume();
+        req.on("end", () => {
+          res.statusCode = 429;
+          res.setHeader("content-type", "application/json");
+          res.setHeader("retry-after-ms", "0");
+          res.end(JSON.stringify({ error: { message: "Too Many Requests", type: "rate_limit_error" } }));
+        });
+      });
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+      try {
+        const engine = withBrain({ route: "nim", model: "brain-model", baseUrl: `http://127.0.0.1:${server.address().port}/v1`, ...extra });
+        await assert.rejects(engine.run("Say hello."), /Too Many Requests/);
+        return requests;
+      } finally {
+        await new Promise((resolve) => server.close(resolve));
+      }
+    };
+    // Without it, the SDK's default: 3 attempts.
+    assert.equal(await limited({}), 3);
+    assert.equal(await limited({ maxRetries: 6 }), 7);
+  });
+
   it("does not retry a timeout whose limit merely contains 500", async () => {
     let requests = 0;
     const server = http.createServer(() => { requests++; /* never answers */ });
@@ -141,6 +168,9 @@ describe("the engine's chat model as the brain role", () => {
     assert.throws(() => withBrain({ route: "mock", model: "m" }), /brain.*mock/);
     assert.throws(() => withBrain({ route: "nim", baseUrl: "http://127.0.0.1:1/v1" }), /model/);
     assert.throws(() => withBrain({ route: "api", model: "m", baseUrl: "https://x.example/v1", credentialEnv: "BRAIN_ROLE_UNSET_KEY" }), /BRAIN_ROLE_UNSET_KEY is not set/);
+    for (const maxRetries of [-1, 9, 1.5, "3"]) {
+      assert.throws(() => withBrain({ route: "nim", model: "m", baseUrl: "http://127.0.0.1:1/v1", maxRetries }), /maxRetries must be an integer from 0 to 8/);
+    }
   });
 
   it("leaves the engine on its provider when no brain role is configured", () => {

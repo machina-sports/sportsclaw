@@ -1,7 +1,7 @@
 # Running with NVIDIA OpenShell
 
 You can run a sportsclaw [operator job](../advanced/operator) inside an
-[NVIDIA OpenShell](https://github.com/NVIDIA/OpenShell) sandbox. OpenShell enforces filesystem,
+[NVIDIA OpenShell](https://github.com/ai-openshell/openshell) sandbox. OpenShell enforces filesystem,
 process and network policy, and keeps real provider credentials out of the agent process: the
 sandbox gets an opaque placeholder, and OpenShell's proxy swaps in the real credential only at
 endpoints the attached provider profile authorizes.
@@ -9,7 +9,12 @@ endpoints the attached provider profile authorizes.
 This integration was tested against **OpenShell 0.1.5 only**. `sportsclaw openshell doctor`
 reports 0.1.5 as ok, newer stable 0.1.x as an unqualified warning, and rejects prereleases,
 0.0.x and 0.2+. OpenShell is optional — jobs without an `openshell` block make direct model calls
-exactly as before.
+exactly as before. The media recipe [below](#media-stories-in-the-sandbox) was written against
+OpenShell 0.1.10 and has not been run yet.
+
+OpenShell moved from `NVIDIA/OpenShell` to `ai-openshell/openshell` in 0.1.10 (the old GitHub URLs
+redirect). Install a pinned release with
+`curl -LsSf https://raw.githubusercontent.com/ai-openshell/openshell/main/install.sh | OPENSHELL_VERSION=v0.1.10 sh`.
 
 ::: warning OpenShell 0.1 changed the model
 0.1 removed the managed `inference.local` route and the `openshell inference` commands. Jobs now
@@ -136,5 +141,41 @@ dispatcher. These checks are operational guards, not attestation: the environmen
 marker proves nothing on its own. Confirm enforcement with `openshell policy get <sandbox> --full`
 and a real request from a new sandbox process.
 
-Full runbook, policies (connected TV, private Vault, Vault + ESPN) and troubleshooting:
+## Changes from 0.1.6 to 0.1.10
+
+From the release notes, not qualified here:
+
+- **0.1.6**: a gateway refuses to start without OIDC, mTLS, operator auth or gateway JWTs
+  (`allow_unauthenticated_users = true` is for trusted local use only); upgrade supervisor and sandbox
+  runtime together; images without `USER` run as uid/gid 1000 on Docker and Podman.
+- **0.1.8**: provider credentials resolve only in the `Authorization` header unless the profile
+  declares a placement; re-import edited profiles. A filesystem policy path through a symlink inside a
+  writable workspace stops the sandbox from launching.
+- **0.1.9**: wildcard endpoints no longer reach private IPs without `allowed_ips`;
+  `sandbox create --timeout <s>` (default 300).
+- **0.1.10**: repository `ai-openshell/openshell`, images on `quay.io/ai-openshell`;
+  `openshell policy lint <file>` checks a policy offline; workloads may set CPU affinity and rlimits;
+  network events name the real process behind each connection. Upstream GPU E2E is turned off.
+
+## Media stories in the sandbox
+
+Written against OpenShell 0.1.10, **not run yet**. One sandbox created with `--gpu` runs the engine
+and every media job; model servers stay on the host as `host.openshell.internal:<port>`, and hosted
+roles use route `openshell` through the attached `nvidia-native` provider.
+
+- `openshell/Dockerfile.media` builds the image from an `npm pack` tarball of the engine and a Python
+  requirements file (build args `ENGINE_TGZ`, `REQUIREMENTS`, `SANDBOX_UID`, `SANDBOX_GID`). Weights
+  are bind-mounted read-only, not baked in.
+- `openshell/policy.media.yaml` has three placeholders to fill (`__WORKSPACE__`, `__EYES_PORT__`,
+  `__SPEECH_PORT__`); lint the result with `openshell policy lint`.
+- The gateway must allow driver config and bind mounts for the Docker driver, with resource
+  admission off, and must be restarted after Docker CDI is set up.
+- The workspace is bind-mounted at the same absolute path, so the operator config, sources and
+  outputs keep their paths. `sandbox exec` does not pass the image's `ENV`: give jobs their weight
+  caches with `sandbox create --env` and `media.jobEnv`.
+
+The full recipe and open questions are in the
+[runbook](https://github.com/machina-sports/sportsclaw/blob/main/openshell/README.md#media-stories-in-the-sandbox).
+
+Full runbook, policies (connected TV, private Vault, Vault + ESPN, media) and troubleshooting:
 [`openshell/README.md`](https://github.com/machina-sports/sportsclaw/blob/main/openshell/README.md).

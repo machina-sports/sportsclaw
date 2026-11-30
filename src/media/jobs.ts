@@ -21,11 +21,17 @@
  *   - On exit 0 the job must have written `<out dir>/manifest.json` (max 1 MiB):
  *     `{ "artifacts": [{ "kind", "file", "facts"?, "shared"? }], "facts": {} }`. Each `file` must be a relative
  *     path to a regular file (not a symlink) inside the out dir after realpath, and each `kind` must be in the
- *     sealed declaration's `produces`. Every entry is validated before any is registered. A runner built with
+ *     sealed declaration's `produces`; a "metadata" file must be a JSON object of at most MAX_METADATA_BYTES
+ *     (`artifact_invalid`). Every entry is validated before any is registered. A runner built with
  *     `shareArtifacts` (prep jobs) registers every artifact as shared for the source.
  *   - `roleProxyToken` on start gives that job its own role-proxy token instead of the runner's.
  *   - When the job ends (succeeded, failed or canceled) the runner writes `<workspaceDir>/jobs/<jobId>/status.json`
  *     (JobStatusFile) before status() reports the end, so a poller outside the engine sees a dead job at once.
+ *   - `startAfter` queues a job behind other jobs (its parents): it gets its jobId at once, state "queued", and counts
+ *     against maxJobsPerRun then. When every parent has succeeded, `prepare` (the caller's) builds the start request
+ *     from the parents' records, and the job is sealed and launched exactly as `start` would. A parent that ends
+ *     otherwise fails it with `dependency_failed` naming that parent; a `prepare` that throws fails it with the
+ *     thrown error's code. Either way status.json is written. Queued jobs live in this object only (see prep.ts).
  */
 
 import { spawn } from "node:child_process";
@@ -40,7 +46,7 @@ import { PASSTHROUGH_ENV } from "../skill-runtime.js";
 import { hashFile, type ArtifactStore } from "./artifacts.js";
 import { BundleError, sealBundle, type JobKindDecl } from "./bundle.js";
 import { RIGHTS_OFF_NOTE, resolveRightsCheck } from "./rights.js";
-import { ARTIFACT_KINDS, type Artifact, type ArtifactKind, type MediaConfig } from "./types.js";
+import { ARTIFACT_KINDS, MAX_METADATA_BYTES, type Artifact, type ArtifactKind, type MediaConfig } from "./types.js";
 
 const DEFAULT_TIME_LIMIT_SEC = 600;
 export const DEFAULT_MAX_JOBS_PER_RUN = 12;
@@ -63,6 +69,12 @@ export interface JobRecord {
   rightsCheck?: "off (operator)";
   /** The authorization the source was read under (rightsCheck "require" and a source-reading kind). */
   rights?: { rightsHolder: string; licenseRef: string; territories?: string[] };
+  /** The source's sha256, for a kind that reads the source. */
+  sourceSha256?: string;
+  /** A job started with startAfter: the jobs it runs after. */
+  after?: string[];
+  /** While queued: the parents that have not succeeded yet. */
+  waitingFor?: string[];
 }
 
 /** `<workspaceDir>/jobs/<jobId>/status.json`, written once when the job ends. */
@@ -141,6 +153,9 @@ export class JobError extends Error {
   }
 }
 
+/** A parent of a queued job ended without succeeding. */
+class DependencyFailed extends Error {}
+
 interface LiveJob {
   record: JobRecord;
   done: Promise<void>;
@@ -171,7 +186,7 @@ function typeMatches(type: unknown, v: unknown): boolean {
 }
 
 /** The JSON-Schema subset jobs.json may rely on: type, required, properties[].type, additionalProperties:false. */
-function inputErrors(schema: Record<string, unknown>, input: unknown): string | undefined {
+export function inputErrors(schema: Record<string, unknown>, input: unknown): string | undefined {
   if (!typeMatches(schema.type ?? "object", input) || !isPlainObject(input)) return "input must be an object";
   const props = isPlainObject(schema.properties) ? schema.properties : {};
   if (Array.isArray(schema.required)) {
@@ -253,6 +268,16 @@ async function readManifest(outDir: string, decl: JobKindDecl, hasSource: boolea
       return bad("artifact_kind", `kind "${a.kind.slice(0, 50)}" is not in this job kind's produces`);
     }
     if (a.shared && !hasSource) return bad("manifest_invalid", "a shared artifact needs a source");
+    // The engine never reads a metadata artifact, but the jobs it is handed to do: it must be what its kind says.
+    if (a.kind === "metadata") {
+      let meta: unknown;
+      try {
+        meta = lst.size <= MAX_METADATA_BYTES ? JSON.parse(await fs.readFile(real, "utf8")) : undefined;
+      } catch {
+        meta = undefined;
+      }
+      if (!isPlainObject(meta)) return bad("artifact_invalid", `${shown} is not a JSON object of at most ${MAX_METADATA_BYTES} bytes`);
+    }
     items.push({
       kind: a.kind as ArtifactKind,
       path: real,
@@ -311,12 +336,23 @@ export class LocalJobRunner implements JobRunner {
   }
 
   async start(req: Parameters<JobRunner["start"]>[0]): Promise<JobRecord> {
+    this.admit();
+    const job = await this.sealAndLaunch(req);
+    this.started++;
+    this.jobs.set(job.record.jobId, job);
+    return this.snapshot(job.record);
+  }
+
+  /** Platform and budget checks every start makes before anything runs. */
+  private admit(): void {
     if (process.platform === "win32") {
       throw new JobError("unsupported_platform", "Media jobs require POSIX process-group cleanup (Linux/macOS).");
     }
     const maxJobs = this.config.maxJobsPerRun ?? DEFAULT_MAX_JOBS_PER_RUN;
     if (this.started >= maxJobs) throw new JobError("job_budget", `This run already started its ${maxJobs} jobs.`);
+  }
 
+  private async sealAndLaunch(req: Parameters<JobRunner["start"]>[0], jobId?: string): Promise<LiveJob> {
     let sealed: Awaited<ReturnType<typeof sealBundle>>;
     try {
       sealed = await sealBundle(req.skillDir, req.bundleSha256, req.decl.skill);
@@ -325,17 +361,109 @@ export class LocalJobRunner implements JobRunner {
       throw err;
     }
     try {
-      return await this.launch(req, sealed);
+      return await this.launch(req, sealed, jobId);
     } catch (err) {
       await sealed.dispose();
       throw err;
     }
   }
 
+  /**
+   * Queues a job behind `after` (jobs `parentEnded` can wait for). Returns its record at once, state "queued".
+   * `prepare` runs once every parent has succeeded, with their records, and returns the start request.
+   */
+  startAfter(q: {
+    skill: string;
+    kind: string;
+    sourceSha256?: string;
+    after: string[];
+    parentEnded: (jobId: string) => Promise<JobRecord>;
+    prepare: (parents: Map<string, JobRecord>) => Promise<Parameters<JobRunner["start"]>[0]>;
+  }): JobRecord {
+    this.admit();
+    this.started++;
+    const jobId = `job_${randomBytes(8).toString("hex")}`;
+    const record: JobRecord = {
+      jobId,
+      skill: q.skill,
+      kind: q.kind,
+      state: "queued",
+      startedAt: new Date().toISOString(),
+      artifacts: [],
+      facts: {},
+      ...(q.sourceSha256 ? { sourceSha256: q.sourceSha256 } : {}),
+      after: [...q.after],
+      waitingFor: [...q.after],
+    };
+    let canceled = false;
+    let wake!: () => void;
+    const canceledSignal = new Promise<"canceled">((r) => { wake = () => r("canceled"); });
+    const entry: LiveJob = {
+      record,
+      done: Promise.resolve(),
+      cancel: () => {
+        canceled = true;
+        wake();
+      },
+    };
+    const end = async (state: "failed" | "canceled", code: string, message: string) => {
+      record.state = state;
+      record.error = state === "canceled" ? "canceled" : `${code}: ${message}`;
+      record.endedAt = new Date().toISOString();
+      delete record.waitingFor;
+      const jobDir = join(this.config.workspaceDir, "jobs", jobId);
+      await fs.mkdir(jobDir, { recursive: true, mode: 0o700 })
+        .then(() => writeStatusFile(jobDir, { jobId, state, errorCode: code, error: state === "canceled" ? "canceled" : message, endedAt: record.endedAt! }))
+        .catch((err) => {
+          console.error(`[sportsclaw] media job ${jobId}: could not write status.json: ${err instanceof Error ? err.message : String(err)}`);
+        });
+    };
+    entry.done = (async () => {
+      const parents = new Map<string, JobRecord>();
+      const waited = Promise.all(q.after.map(async (id) => {
+        const rec = await q.parentEnded(id);
+        if (rec.state !== "succeeded") {
+          const why = rec.state === "failed" && rec.error ? ` (${rec.error.split(":")[0]})` : "";
+          throw new DependencyFailed(`job ${id} ${rec.state}${why}, so this job did not run`);
+        }
+        parents.set(id, rec);
+        record.waitingFor = record.waitingFor?.filter((x) => x !== id);
+      }));
+      waited.catch(() => undefined); // a parent failing after a cancel has no one left to tell
+      let req: Parameters<JobRunner["start"]>[0];
+      try {
+        if ((await Promise.race([waited, canceledSignal])) === "canceled") return await end("canceled", "canceled", "canceled");
+        req = await q.prepare(parents);
+      } catch (err) {
+        if (canceled) return await end("canceled", "canceled", "canceled");
+        if (err instanceof DependencyFailed) return await end("failed", "dependency_failed", err.message);
+        const code = err && typeof (err as { code?: unknown }).code === "string" ? (err as { code: string }).code : "start_failed";
+        return await end("failed", code, err instanceof Error ? err.message : String(err));
+      }
+      if (canceled) return await end("canceled", "canceled", "canceled");
+      let live: LiveJob;
+      try {
+        live = await this.sealAndLaunch(req, jobId);
+      } catch (err) {
+        const code = err instanceof JobError ? err.code : "start_failed";
+        return await end("failed", code, err instanceof Error ? err.message : String(err));
+      }
+      // From here the job is an ordinary running job; its record replaces the queued one.
+      live.record.after = [...q.after];
+      entry.record = live.record;
+      entry.cancel = live.cancel;
+      if (canceled) live.cancel();
+      await live.done;
+    })();
+    this.jobs.set(jobId, entry);
+    return this.snapshot(record);
+  }
+
   private async launch(
     req: Parameters<JobRunner["start"]>[0],
     sealed: Awaited<ReturnType<typeof sealBundle>>,
-  ): Promise<JobRecord> {
+    queuedId?: string,
+  ): Promise<LiveJob> {
     const decl = sealed.decls.find((d) => d.kind === req.decl.kind);
     if (!decl) throw new JobError("unknown_kind", `Skill "${req.decl.skill}" declares no job kind "${req.decl.kind}".`);
     if (!isDeepStrictEqual(decl, req.decl)) {
@@ -384,7 +512,7 @@ export class LocalJobRunner implements JobRunner {
     if (Buffer.byteLength(inputText) > MAX_INPUT_BYTES) throw new JobError("invalid_input", "Input is larger than 1 MiB.");
     const sourceSha256 = decl.readsSource ? req.source!.sha256 : undefined;
 
-    const jobId = `job_${randomBytes(8).toString("hex")}`;
+    const jobId = queuedId ?? `job_${randomBytes(8).toString("hex")}`;
     const jobDir = join(this.config.workspaceDir, "jobs", jobId);
     const outDir = join(jobDir, "out");
     const inputFile = join(jobDir, "input.json");
@@ -413,9 +541,9 @@ export class LocalJobRunner implements JobRunner {
       facts: {},
       ...(rightsOff ? { rightsCheck: RIGHTS_OFF_NOTE } : {}),
       ...(rightsUsed ? { rights: rightsUsed } : {}),
+      ...(sourceSha256 ? { sourceSha256 } : {}),
     };
 
-    this.started++;
     const child = spawn(
       interp[0],
       [...interp.slice(1), join(sealed.dir, "scripts", decl.entry), "--input", inputFile, "--out", outDir],
@@ -515,12 +643,18 @@ export class LocalJobRunner implements JobRunner {
       }
     })();
 
-    this.jobs.set(jobId, { record, done, cancel: () => stop("cancel") });
-    return this.snapshot(record);
+    return { record, done, cancel: () => stop("cancel") };
   }
 
   private snapshot(record: JobRecord): JobRecord {
-    return { ...record, artifacts: [...record.artifacts], facts: { ...record.facts }, ...(record.rights ? { rights: { ...record.rights } } : {}) };
+    return {
+      ...record,
+      artifacts: [...record.artifacts],
+      facts: { ...record.facts },
+      ...(record.rights ? { rights: { ...record.rights } } : {}),
+      ...(record.after ? { after: [...record.after] } : {}),
+      ...(record.waitingFor ? { waitingFor: [...record.waitingFor] } : {}),
+    };
   }
 
   private live(jobId: string): LiveJob {
@@ -532,7 +666,7 @@ export class LocalJobRunner implements JobRunner {
   async status(jobId: string, opts?: { waitSec?: number }): Promise<JobRecord> {
     const job = this.live(jobId);
     const waitMs = Math.max(0, Number(opts?.waitSec) || 0) * 1000;
-    if (waitMs > 0 && job.record.state === "running") {
+    if (waitMs > 0 && (job.record.state === "running" || job.record.state === "queued")) {
       let timer: NodeJS.Timeout | undefined;
       await Promise.race([job.done, new Promise<void>((r) => { timer = setTimeout(r, waitMs); })]);
       clearTimeout(timer);
@@ -547,7 +681,7 @@ export class LocalJobRunner implements JobRunner {
 
   async cancel(jobId: string): Promise<JobRecord> {
     const job = this.live(jobId);
-    if (job.record.state === "running") {
+    if (job.record.state === "running" || job.record.state === "queued") {
       job.cancel();
       await job.done;
     }

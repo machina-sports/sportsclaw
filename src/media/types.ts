@@ -10,6 +10,7 @@ export const ARTIFACT_KINDS = [
   "event-index",
   "subject-tracks",
   "subject-identity",
+  "metadata",
   "facts",
   "lines-checked",
   "voice",
@@ -28,9 +29,14 @@ export const TOOL_MINTED_KINDS: ReadonlySet<ArtifactKind> = new Set<ArtifactKind
 
 /**
  * Per-game kinds a prep job may make ("prep": true in jobs.json). Prep jobs outlive the run that started
- * them and their artifacts are shared for the source (prep.ts).
+ * them and their artifacts are shared for the source (prep.ts). "metadata" is what a prep job learned about
+ * the source that its skill's later jobs need (the teams on its scoreboard, say): a JSON object of at most
+ * MAX_METADATA_BYTES (jobs.ts checks that much), which the engine stores and hands on but never reads.
  */
-export const PREP_KINDS: ReadonlySet<ArtifactKind> = new Set<ArtifactKind>(["clock-map", "event-index", "subject-tracks", "subject-identity"]);
+export const PREP_KINDS: ReadonlySet<ArtifactKind> = new Set<ArtifactKind>(["clock-map", "event-index", "subject-tracks", "subject-identity", "metadata"]);
+
+/** Largest metadata artifact a job may make. */
+export const MAX_METADATA_BYTES = 1024 * 1024;
 
 export interface Artifact {
   id: string;

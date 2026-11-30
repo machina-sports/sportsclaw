@@ -338,6 +338,50 @@ describe("a refused media tool call is visible", () => {
   });
 });
 
+describe("a refused media tool call says why in its progress event", () => {
+  it("tool_finish of a refused media call carries error \"<error_code>: <message>\"; a call not refused and a data tool carry no error", async () => {
+    const workspaceDir = join(root, "media-ws-progress");
+    const calls = [
+      { toolName: "media_job_start", input: { skill: "pack", kind: "identify-people", input: {} } },
+      { toolName: "story_facts_collect", input: {} },
+    ];
+    const model = new MockLanguageModelV3({
+      doGenerate: async (call) => {
+        if (isVerdictCall(call)) return generated([{ type: "text", text: JSON.stringify({ isValid: true, discrepancies: [] }) }]);
+        const done = call.prompt.filter((m) => m.role === "tool").length;
+        const next = calls[done];
+        if (next && (call.tools ?? []).some((t) => t.name === next.toolName)) {
+          return generated([{ type: "tool-call", toolCallId: `media_${done + 1}`, toolName: next.toolName, input: JSON.stringify(next.input) }]);
+        }
+        return generated([{ type: "text", text: "The job could not start." }]);
+      },
+    });
+    const engine = new sportsclawEngine({ thinkingBudget: 0, media: { workspaceDir } });
+    engine.mainModel = model;
+    engine.registry = { getInstalledSkills: () => [], getAllToolSpecs: () => [], getSkillName: () => undefined };
+    engine.setToolAllowlist(["media_job_start", "story_facts_collect"]);
+    const progress = [];
+    try {
+      const result = await engine.runDetailed("Start the identify-people job.", { ...caller, onProgress: (e) => progress.push(e) });
+      const refusal = JSON.parse(result.toolResults[0].output);
+      assert.equal(refusal.error_code, "unknown_kind");
+      const finishes = progress.filter((e) => e.type === "tool_finish");
+      assert.deepEqual(finishes.map((e) => [e.toolName, e.success]), [["media_job_start", false], ["story_facts_collect", true]]);
+      assert.equal(finishes[0].error, `unknown_kind: ${refusal.message.slice(0, 300)}`);
+      assert.equal("error" in finishes[1], false);
+    } finally {
+      await engine.closeMedia?.();
+    }
+
+    const data = makeEngine({ answer: () => "LAL beat MIA 138-117." });
+    const dataProgress = [];
+    await data.engine.runDetailed("Lakers score?", { ...caller, onProgress: (e) => dataProgress.push(e) });
+    const dataFinish = dataProgress.filter((e) => e.type === "tool_finish");
+    assert.equal(dataFinish.length, 1);
+    assert.equal("error" in dataFinish[0], false);
+  });
+});
+
 describe("number grounding (opt-in, no model call)", () => {
   it("finds numbers no source contains, as whole tokens", () => {
     assert.deepEqual(unsupportedNumbers("Lakers won 112-108.", ["LAL 138 MIA 117"]), ["112", "108"]);

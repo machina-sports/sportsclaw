@@ -8,7 +8,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
-const { buildEventIndex, findEvents } = await import(join(repoRoot, "dist/media/event-index.js"));
+const { buildEventIndex, findEvents, matchEvents } = await import(join(repoRoot, "dist/media/event-index.js"));
 
 const act = (actionId, period, clock, label, o = {}) => ({
   actionId, provider: "nba", period, clock: { semantics: "countdown-per-period", elapsedSec: clock },
@@ -143,5 +143,13 @@ describe("findEvents", () => {
     assert.equal(findEvents(many, { limit: 2.5 }).length, 12);
     assert.equal(findEvents(many, { limit: NaN }).length, 12);
     assert.equal(findEvents(many, { limit: 5 }).length, 5);
+  });
+
+  it("matchEvents returns every match, with no limit, in the order findEvents cuts", () => {
+    const many = build(Array.from({ length: 60 }, (_, i) => act(`m${i}`, 1, 719 - i, "shot")));
+    assert.equal(matchEvents(many, {}).length, 60);
+    assert.equal(matchEvents(many, { limit: 5 }).length, 60);
+    assert.deepEqual(findEvents(many, { limit: 5 }), matchEvents(many, {}).slice(0, 5));
+    assert.deepEqual(matchEvents(idx, { text: "curry" }).map((e) => e.actionId), ["a1", "a3"]);
   });
 });

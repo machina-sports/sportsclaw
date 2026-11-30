@@ -1,8 +1,14 @@
 # SportsClaw × NVIDIA OpenShell (0.1.x)
 
-Runbook for running a SportsClaw operator daemon inside an [NVIDIA OpenShell](https://github.com/NVIDIA/OpenShell) sandbox, calling the model provider's **native** API with a credential supplied by an attached OpenShell provider.
+Runbook for running a SportsClaw operator daemon inside an [NVIDIA OpenShell](https://github.com/ai-openshell/openshell) sandbox, calling the model provider's **native** API with a credential supplied by an attached OpenShell provider.
 
-Tested against OpenShell **0.1.5** only. `sportsclaw openshell doctor` reports 0.1.5 as ok, newer stable 0.1.x as an unqualified warning, and rejects prereleases, 0.0.x and 0.2+.
+Tested against OpenShell **0.1.5** only. `sportsclaw openshell doctor` reports 0.1.5 as ok, newer stable 0.1.x as an unqualified warning, and rejects prereleases, 0.0.x and 0.2+. The media recipe (*Media stories in the sandbox* below) was written against **0.1.10** and has not been run yet.
+
+The project moved from `NVIDIA/OpenShell` to [`ai-openshell/openshell`](https://github.com/ai-openshell/openshell) in 0.1.10; the old GitHub URLs redirect. Install a pinned release with:
+
+```bash
+curl -LsSf https://raw.githubusercontent.com/ai-openshell/openshell/main/install.sh | OPENSHELL_VERSION=v0.1.10 sh
+```
 
 OpenShell is **optional**. Omit the `openshell` block (or set `"enabled": false`) and SportsClaw uses direct LLM calls exactly as before — no OpenShell binary, gateway, probe or environment change is involved. Nothing in this directory is on the default code path.
 
@@ -132,6 +138,7 @@ A successful native request from a new sandbox process is what confirms endpoint
 | `policy.yaml` | Connected Sports TV: cloud Machina MCP, ESPN, Kalshi, Polymarket, overlay/tail routes. |
 | `policy.vault.yaml` | Private Athlete Vault: only local client-api, pod MCP SSE and tail-bus routes on the host bridge. |
 | `policy.vault-espn.yaml` | Connected Vault: `policy.vault.yaml` + read-only ESPN egress for the Python skills. |
+| `policy.media.yaml` | Media stories in one GPU sandbox: host model servers via `host.openshell.internal`, read-only ESPN, the workspace writable. Has placeholders to fill. |
 
 All are sandbox policy `version: 1`. SportsClaw never applies a policy; `sportsclaw openshell setup` prints `policy.vault.yaml` unless you pass `--policy vault-espn|connected`.
 
@@ -143,7 +150,45 @@ Filesystem notes (0.1.5):
 - Both `best_effort` and `hard_requirement` skip individual missing paths; `hard_requirement` is not proof every path applied. Check the `Landlock ruleset built` counts. Changing `best_effort` is a security-posture decision.
 - `process.run_as_user/run_as_group` must be `sandbox` or a non-root numeric id and cannot change via a policy update; filesystem/landlock/process changes need a recreated sandbox.
 
-Policy field reference: [OpenShell 0.1.5 policy schema](https://github.com/NVIDIA/OpenShell/blob/v0.1.5/docs/how-it-works/policies/schema.mdx).
+Policy field reference: [OpenShell 0.1.5 policy schema](https://github.com/ai-openshell/openshell/blob/v0.1.5/docs/how-it-works/policies/schema.mdx).
+
+---
+
+## Changes from 0.1.6 to 0.1.10 that affect operators
+
+From the release notes; none of this has been qualified here.
+
+- **0.1.6** — a gateway refuses to start unless OIDC, mTLS, operator auth or gateway JWTs are configured (`allow_unauthenticated_users = true` under `[openshell.gateway.auth]` is the local-only escape hatch). Upgrade supervisor and sandbox runtime together. Images without `USER` run as uid/gid 1000 on Docker and Podman.
+- **0.1.7** — OCSF records are 1.8.0 only.
+- **0.1.8** — static provider credentials resolve only in the `Authorization` header unless the profile declares a placement (the shipped profiles use `auth_style: bearer`); re-import profiles after editing them. REST endpoints answer HTTP upgrade requests with 403 (use `protocol: websocket`). A filesystem policy path that goes through a symlink inside a writable workspace now stops the sandbox from launching: use the target path. The Docker driver warns below Docker Engine 28.0.
+- **0.1.9** — wildcard endpoints no longer reach private IPs without `allowed_ips` (exact hosts still do). `sandbox create --timeout <s>` sets how long the CLI waits for provisioning (default 300).
+- **0.1.10** — repository `ai-openshell/openshell`, images `quay.io/ai-openshell`. `openshell policy lint <file>` checks a policy offline (a pass does not guarantee the sandbox starts). Workloads may set their own CPU affinity, nice value and rlimits. Network events name the real process behind each connection. Docker gateways can give new workspaces persistent `/sandbox` (`persist_workspace`). Upstream CI runs with GPU E2E turned off.
+- Unchanged since 0.1.5: sandbox policy `version: 1`, `--gpu` through Docker CDI, Docker `--driver-config-json` mounts, `host.openshell.internal` for host services.
+
+---
+
+## Media stories in the sandbox
+
+Written against OpenShell 0.1.10; **not run yet**. The engine, its role proxy and every media job (GPU tracking, ffmpeg renders) run in one sandbox created with `--gpu`. Model servers stay on the host and are reached as `host.openshell.internal:<port>`; hosted inference comes through the attached `nvidia-native` provider (roles on route `openshell`), so the real key never enters the sandbox.
+
+- **Image** — `Dockerfile.media`: Node 22 at `/usr/local/bin/node`, the engine under `/app` from an `npm pack` tarball (build arg `ENGINE_TGZ`), a Python 3.12 venv at `/opt/media-venv` from a requirements file (build arg `REQUIREMENTS`), ffmpeg, ffprobe, fonts, and a `sandbox` user at `SANDBOX_UID`/`SANDBOX_GID` (default 1000; set them to the workspace owner's). Weights are not baked in.
+- **Policy** — `policy.media.yaml`: substitute `__WORKSPACE__`, `__EYES_PORT__` and `__SPEECH_PORT__`, then `openshell policy lint`.
+- **Gateway** — bind mounts need, in `~/.config/openshell/gateway.toml`, `allow_driver_config = true` and `enable_bind_mounts = true` under `[openshell.drivers.docker]` and `enabled = false` under `[openshell.drivers.docker.resource_admission]`. Set up Docker CDI (`nvidia-ctk cdi generate`) before (re)starting the gateway.
+- **Launch** — the workspace at the same absolute path (configs, sources and outputs keep their paths), the weight caches read-only under `/opt/weights`:
+  ```bash
+  openshell sandbox create --name sc-media --from sportsclaw-media-openshell:<v> --gpu \
+    --provider nvidia-native-prod --policy policy.media.rendered.yaml \
+    --driver-config-json '{"docker":{"mounts":[
+      {"type":"bind","source":"/srv/work","target":"/srv/work","read_only":false},
+      {"type":"bind","source":"/home/me/.cache/torch","target":"/opt/weights/torch","read_only":true}]}}' \
+    --env TORCH_HOME=/opt/weights/torch --env HF_HOME=/opt/weights/hf --env HF_HUB_OFFLINE=1 \
+    --timeout 900 --detach -- sleep infinity
+  ```
+  `sandbox exec` sessions do not inherit the image's `ENV`, so pass what jobs need with `--env` and list it in the operator config's `media.jobEnv` (jobs get no `HOME`).
+- **Operator config** — `pythonPath` and `media.interpreters` at `/opt/media-venv/bin/python`; hosted roles `route: "openshell"` with `credentialEnv`; host model servers at `http://host.openshell.internal:<port>/v1`. A skill bundle whose files name weight paths needs its own bundle hash for the sandbox paths.
+- **Run** — the engine process is `openshell sandbox exec -n sc-media --no-tty --no-login-shell --timeout 0 -- node ...`; stdin and stdout pass through (piped stdin is limited to 4 MiB per exec).
+
+Open questions only a GPU machine answers: whether CDI devices reach the workload and CUDA starts under the sandbox's seccomp, whether a bind mount at an arbitrary absolute path is covered by Landlock, `/dev/shm` size and the pids limit (2048 by default) for torch and ffmpeg, and image size and start-up time.
 
 ---
 
@@ -174,11 +219,13 @@ On 0.0.47 Homebrew installs the service wrapper skipped the gateway `jwt/` mater
 |---|---|
 | `README.md` | This runbook. |
 | `Dockerfile` | Sandbox image (non-root `sandbox` user), layered on the root `Dockerfile`. |
+| `Dockerfile.media` | Media sandbox image: engine from a tarball, Python venv from a requirements file, ffmpeg, fonts; for `--gpu`. |
 | `providers/nvidia-native.yaml` | Hosted NVIDIA API Catalog profile: `NVIDIA_API_KEY` bound to `integrate.api.nvidia.com`, Node only. |
 | `providers/nim-local.yaml` | Credentialless host-local NIM profile. |
 | `policy.yaml` | Connected Sports TV policy. |
 | `policy.vault.yaml` | Private Athlete Vault policy. |
 | `policy.vault-espn.yaml` | Vault + read-only ESPN. |
+| `policy.media.yaml` | Media stories in one GPU sandbox (placeholders to fill). |
 | `models.md` | Provider/model pairing notes. |
 
 These recipes ship in the npm package (`node_modules/sportsclaw-engine-core/openshell/`). Installing SportsClaw never installs OpenShell; the profiles have not been linted against a live gateway in this repository.

@@ -26,7 +26,13 @@ import type { JobRunner } from "./jobs.js";
 export interface Fact { factId: string; toolName: string; output: string; }
 export interface DraftLine { text: string; cites: string[]; }
 export interface CheckedLine extends DraftLine { lineId: string; }
-export interface LineVerdict { text: string; ok: boolean; reasons: string[]; }
+export interface LineVerdict {
+  text: string;
+  ok: boolean;
+  reasons: string[];
+  /** Engine verdicts only, and only with the reason "unsupported_number": the numbers no cited source holds. */
+  unsupported?: string[];
+}
 
 export type LineChecker = (lines: DraftLine[], evidence: { events: IndexedEvent[]; facts: Fact[] }) => Promise<LineVerdict[]>;
 
@@ -98,15 +104,29 @@ function parseDraft(reply: unknown): DraftLine[] {
   try {
     doc = JSON.parse(body);
   } catch {
-    throw unusable("it is not a JSON array");
+    doc = undefined;
   }
-  if (!Array.isArray(doc)) throw unusable("it is not a JSON array");
+  if (!Array.isArray(doc)) {
+    // A writer may wrap the array in a sentence or an untagged fence: try from the first "[" to the last "]".
+    // The wrapped array must hold at least one line, so a stray "[]" in prose is not a draft.
+    const from = body.indexOf("[");
+    const to = body.lastIndexOf("]");
+    try {
+      doc = from >= 0 && to > from ? JSON.parse(body.slice(from, to + 1)) : undefined;
+    } catch {
+      doc = undefined;
+    }
+    if (!Array.isArray(doc) || doc.length === 0) throw unusable("it is not a JSON array");
+  }
   if (!doc.every(isDraftLine)) throw unusable("each element must be { text: non-empty string, cites: string[] }");
   return doc.map((l) => ({ text: l.text, cites: [...l.cites] }));
 }
 
 /**
- * One writer-role call; its reply must be a JSON array of { text, cites } (optionally in one ```json fence).
+ * One writer-role call; its reply must be a JSON array of { text, cites } (optionally in one ```json fence,
+ * or else wrapped in other text: then the first "[" to the last "]" must be a non-empty such array).
+ * A reply that is not usable gets one more call with the same prompt; a second unusable reply throws
+ * draft_unusable. A failed call is not repeated here.
  * `guide` (a skill's writing rules) goes into the prompt word for word, after the brief.
  */
 export async function draftLines(args: {
@@ -119,15 +139,25 @@ export async function draftLines(args: {
   abortSignal?: AbortSignal;
   onReceipt?: (r: InferenceReceipt) => void;
 }): Promise<DraftLine[]> {
-  const result = await invokeModelRole({
-    role: "writer",
-    input: draftPrompt(args.brief, args.guide, args.events, args.facts, args.maxLines),
-    source: "sportsclaw-operator",
-    config: args.inference,
-    abortSignal: args.abortSignal,
-    onReceipt: args.onReceipt,
-  });
-  return parseDraft(result.output).slice(0, args.maxLines);
+  const input = draftPrompt(args.brief, args.guide, args.events, args.facts, args.maxLines);
+  const ask = async () => {
+    const result = await invokeModelRole({
+      role: "writer",
+      input,
+      source: "sportsclaw-operator",
+      config: args.inference,
+      abortSignal: args.abortSignal,
+      onReceipt: args.onReceipt,
+    });
+    return parseDraft(result.output).slice(0, args.maxLines);
+  };
+  try {
+    return await ask();
+  } catch (err) {
+    // A hosted writer now and then drops a brace: asking again is cheaper than a refused step.
+    if (!(err instanceof LinesError && err.code === "draft_unusable")) throw err;
+    return await ask();
+  }
 }
 
 function isVerdict(v: unknown): v is LineVerdict {
@@ -147,7 +177,8 @@ function failedVerdicts(lines: DraftLine[]): LineVerdict[] {
   return lines.map((l) => ({ text: l.text, ok: false, reasons: ["checker_failed"] }));
 }
 
-function builtInReasons(line: DraftLine, events: Map<string, IndexedEvent>, facts: Map<string, Fact>): string[] {
+/** The built-in reasons a line fails, and the numbers behind "unsupported_number" (empty when it is not a reason). */
+function builtInReasons(line: DraftLine, events: Map<string, IndexedEvent>, facts: Map<string, Fact>): { reasons: string[]; unsupported: string[] } {
   const reasons: string[] = [];
   if (line.cites.some((c) => !events.has(c) && !facts.has(c))) reasons.push("unknown_cite");
   if (line.cites.length === 0) reasons.push("no_cite");
@@ -156,11 +187,14 @@ function builtInReasons(line: DraftLine, events: Map<string, IndexedEvent>, fact
     const e = events.get(c);
     // The clock as the writer was shown it (draftPrompt), so "with 15 seconds left" can be backed.
     if (e) sources.push([`period ${e.period} ${clock(e.clockSec)}`, e.label, ...e.people].join(" "));
+    // Numbers the skill's index job worked out for the event (a lead from its score), so "leads by eleven" can be backed.
+    for (const n of e?.numbers ?? []) sources.push(String(n));
     const f = facts.get(c);
     if (f) sources.push(f.output);
   }
-  if (unsupportedNumbers(line.text, sources).length > 0) reasons.push("unsupported_number");
-  return reasons;
+  const unsupported = unsupportedNumbers(line.text, sources);
+  if (unsupported.length > 0) reasons.push("unsupported_number");
+  return { reasons, unsupported };
 }
 
 export async function checkLines(args: {
@@ -186,13 +220,13 @@ export async function checkLines(args: {
   const verdicts: LineVerdict[] = [];
   const passed: CheckedLine[] = [];
   lines.forEach((line, i) => {
-    const reasons = builtInReasons(line, events, facts);
+    const { reasons, unsupported } = builtInReasons(line, events, facts);
     let ok = reasons.length === 0;
     if (skill) {
       reasons.push(...(skill[i].ok || skill[i].reasons.length > 0 ? skill[i].reasons : ["checker_refused"]));
       ok = ok && skill[i].ok;
     }
-    verdicts.push({ text: line.text, ok, reasons });
+    verdicts.push({ text: line.text, ok, reasons, ...(unsupported.length > 0 ? { unsupported } : {}) });
     if (ok) passed.push({ text: line.text, cites: [...line.cites], lineId: `line_${passed.length + 1}` });
   });
   return { verdicts, passed };

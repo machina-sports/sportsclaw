@@ -8,7 +8,11 @@
  *   - A run ending does not cancel them. On success every artifact they make is registered as shared for
  *     the source, so a later run that opens the same file finds it.
  *   - A later run on the same engine can read them by jobId (media_job_status, media_job_cancel).
- *   - At most MAX_PREP_JOBS run at once; the next start is refused with `prep_busy`.
+ *   - At most MAX_PREP_JOBS run or wait at once (a queued job, startAfter, holds its place from the start, so it never
+ *     waits for a place once its parents are done); the next start is refused with `prep_busy`.
+ *   - A queued job (startAfter) lives only in this object, like a running one: if the process exits, it never
+ *     starts (and is never started twice, since nothing restarts it), and no status.json is written for it. close()
+ *     cancels it, which does write status.json ("canceled").
  *   - Each job gets its own role-proxy token, revoked when the job ends. Its receipts go to the run that started it while that run is
  *     live (`sink.ended` false), and to this object's list after it ended (drainReceipts()).
  *
@@ -85,11 +89,23 @@ export class MediaPrep {
   }
 
   async start(req: Parameters<JobRunner["start"]>[0], sink: PrepSink): Promise<JobRecord> {
+    return this.admit(sink, (runner, token) => runner.start({ ...req, ...(token ? { roleProxyToken: token } : {}) }));
+  }
+
+  /** LocalJobRunner.startAfter on the prep runner: queued now, launched when its parents have succeeded. */
+  async startAfter(q: Parameters<LocalJobRunner["startAfter"]>[0], sink: PrepSink): Promise<JobRecord> {
+    return this.admit(sink, async (runner, token) =>
+      runner.startAfter({ ...q, prepare: async (parents) => ({ ...(await q.prepare(parents)), ...(token ? { roleProxyToken: token } : {}) }) }),
+    );
+  }
+
+  private async admit(sink: PrepSink, begin: (runner: LocalJobRunner, token?: string) => Promise<JobRecord> | JobRecord): Promise<JobRecord> {
     for (const id of this.running) {
-      if ((await this.jobs.get(id)!.status(id)).state !== "running") this.running.delete(id);
+      const state = (await this.jobs.get(id)!.status(id)).state;
+      if (state !== "running" && state !== "queued") this.running.delete(id);
     }
     if (this.running.size + this.starting >= MAX_PREP_JOBS) {
-      throw new JobError("prep_busy", `${MAX_PREP_JOBS} prep jobs are running; wait for one to end.`);
+      throw new JobError("prep_busy", `${MAX_PREP_JOBS} prep jobs are running or queued; wait for one to end.`);
     }
     this.starting++;
     try {
@@ -101,7 +117,7 @@ export class MediaPrep {
       const token = proxy?.addToken(onReceipt);
       let rec: JobRecord;
       try {
-        rec = await runner.start({ ...req, ...(token ? { roleProxyToken: token } : {}) });
+        rec = await begin(runner, token);
       } catch (err) {
         if (token) proxy?.revokeToken(token);
         throw err;
@@ -118,6 +134,18 @@ export class MediaPrep {
     } finally {
       this.starting--;
     }
+  }
+
+  /** The workspace prep jobs run in (as configured). */
+  get workspaceDir(): string {
+    return this.opts.config.workspaceDir;
+  }
+
+  /** Resolves with a prep job's record once it has ended (any end state). */
+  async ended(jobId: string): Promise<JobRecord> {
+    const runner = this.runnerOf(jobId);
+    await runner.ended(jobId);
+    return runner.status(jobId);
   }
 
   status(jobId: string, opts?: { waitSec?: number }): Promise<JobRecord> {

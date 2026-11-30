@@ -77,6 +77,8 @@ when the role sets none; a `nim` route has no timeout unless it sets one. A call
 fails once, without a retry, with an error such as `Role "brain": model call timed out after
 300000 ms`.
 
+`maxRetries` (an integer from 0 to 8) is how many more times a role's failed call is tried, for example after a `429 Too Many Requests`, with the AI SDK's backoff, which honours `retry-after`; without it the SDK tries 3 times in all.
+
 ## The chat model as the `brain` role
 
 An embedded engine can take its chat model from the same block. When `inference.roles.brain` is set in the engine config, that route replaces `provider` and `model` for every model call the engine makes:

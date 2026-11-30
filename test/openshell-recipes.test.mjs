@@ -15,7 +15,8 @@ const load = (rel) => parse(read(rel));
 
 const NODE_BIN = "/usr/local/bin/node";
 const LOCAL_HOSTS = ["172.17.0.1", "host.docker.internal"];
-const POLICY_FILES = ["policy.yaml", "policy.vault.yaml", "policy.vault-espn.yaml"];
+const POLICY_FILES = ["policy.yaml", "policy.vault.yaml", "policy.vault-espn.yaml", "policy.media.yaml"];
+const MEDIA_PLACEHOLDERS = ["__WORKSPACE__", "__EYES_PORT__", "__SPEECH_PORT__"];
 
 function profileFiles() {
   const dir = `${root}/openshell/providers`;
@@ -123,6 +124,70 @@ test("sandbox image runs as the non-root sandbox user with HOME=/sandbox", () =>
   assert.match(df, /^USER sandbox$/m);
   assert.match(df, /^ENV HOME=\/sandbox$/m, "operator configs are uploaded to /sandbox/.sportsclaw/operator");
   assert.doesNotMatch(df, /--from\s+\S*Dockerfile/);
+});
+
+// ---------------------------------------------------------------------------
+// Media stories: one GPU sandbox for the engine and its jobs
+// ---------------------------------------------------------------------------
+
+/** policy.media.yaml with its placeholders filled the way an operator would. */
+function mediaPolicy(ws = "/srv/work/demo", eyes = "12500", speech = "9200") {
+  const raw = read("openshell/policy.media.yaml")
+    .replaceAll("__WORKSPACE__", ws).replaceAll("__EYES_PORT__", eyes).replaceAll("__SPEECH_PORT__", speech);
+  return parse(raw);
+}
+
+test("media policy marks every operator placeholder, and nothing is left once they are filled", () => {
+  const raw = read("openshell/policy.media.yaml");
+  for (const p of MEDIA_PLACEHOLDERS) assert.ok(raw.split(p).length >= 3, `${p}: used and explained in the header`);
+  const filled = JSON.stringify(mediaPolicy());
+  assert.doesNotMatch(filled, /__[A-Z_]+__/);
+});
+
+test("media policy: workspace writable at its own path, engine/venv/weights read-only", () => {
+  const p = mediaPolicy("/srv/work/demo");
+  assert.ok(p.filesystem_policy.read_write.includes("/srv/work/demo"));
+  for (const dir of ["/app", "/opt/media-venv", "/opt/weights"]) {
+    assert.ok(p.filesystem_policy.read_only.includes(dir), dir);
+    assert.ok(!p.filesystem_policy.read_write.includes(dir), dir);
+  }
+});
+
+test("media policy: host model servers only via host.openshell.internal, public egress only read-only ESPN", () => {
+  const p = mediaPolicy();
+  const rules = p.network_policies;
+  assert.deepStrictEqual(Object.keys(rules).sort(), ["espn", "eyes_model", "speech_server"]);
+  for (const name of ["eyes_model", "speech_server"]) {
+    for (const e of rules[name].endpoints) {
+      assert.strictEqual(e.host, "host.openshell.internal", name);
+      assert.ok(Number.isInteger(e.port) && e.port > 0, `${name}: port filled`);
+      assert.strictEqual(e.enforcement, "enforce");
+    }
+    assert.deepStrictEqual(rules[name].binaries, [{ path: NODE_BIN }], name);
+  }
+  assert.deepStrictEqual(rules.eyes_model.endpoints[0].port, 12500);
+  assert.deepStrictEqual(rules.speech_server.endpoints[0].port, 9200);
+  const conn = load("openshell/policy.vault-espn.yaml").network_policies.espn.endpoints;
+  assert.deepStrictEqual(rules.espn.endpoints, conn, "the same four read-only ESPN endpoints as the connected Vault");
+  const hosts = Object.values(rules).flatMap((r) => r.endpoints.map((e) => e.host));
+  assert.ok(hosts.every((h) => !h.includes("*")), "no wildcard hosts");
+  assert.ok(!hosts.includes("integrate.api.nvidia.com"), "hosted inference comes from the attached provider");
+});
+
+test("media image: Node at the policy's path, venv python is the interpreter the policy names, no weights baked in", () => {
+  const df = read("openshell/Dockerfile.media");
+  const pythons = mediaPolicy().network_policies.espn.binaries.map((b) => b.path).filter((b) => b !== NODE_BIN);
+  assert.deepStrictEqual(pythons, ["/usr/bin/python3.12"]);
+  assert.match(df, /readlink -f \/opt\/media-venv\/bin\/python\)" = \/usr\/bin\/python3\.12/, "build checks the real path");
+  assert.match(df, /^COPY --from=engine \/usr\/local\/bin\/node \/usr\/local\/bin\/node$/m);
+  assert.match(df, /^ARG ENGINE_TGZ$/m);
+  assert.match(df, /^ARG REQUIREMENTS$/m);
+  assert.match(df, /^ARG SANDBOX_UID=1000$/m);
+  assert.match(df, /^ARG SANDBOX_GID=1000$/m);
+  assert.match(df, /ffmpeg/);
+  assert.match(df, /fonts-dejavu-extra/);
+  assert.match(df, /^USER sandbox$/m);
+  assert.doesNotMatch(df, /^(COPY|ADD)\s.*(weights|\.pth|\.pt|\.safetensors)/im, "weights are bind-mounted, not copied");
 });
 
 // ---------------------------------------------------------------------------

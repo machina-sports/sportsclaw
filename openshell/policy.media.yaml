@@ -1,0 +1,95 @@
+# OpenShell policy — media stories in one GPU sandbox (openshell/Dockerfile.media).
+#
+# The engine, its role proxy and every media job (GPU tracking, renders) run
+# inside the sandbox. The model servers stay on the host as services, reached
+# only as host.openshell.internal:<port>. Hosted inference comes from the
+# attached provider (providers/nvidia-native.yaml adds integrate.api.nvidia.com
+# for Node), so this file names no hosted model endpoint.
+#
+# PLACEHOLDERS — substitute every one before `openshell policy lint`:
+#   __WORKSPACE__    absolute host path of the workspace, bind-mounted at the
+#                    SAME path (configs, sources and outputs keep their paths).
+#                    Use the real path: since 0.1.8 a policy path through a
+#                    symlink inside a writable workspace stops the sandbox.
+#   __EYES_PORT__    host port of the vision model server (OpenAI-compatible)
+#   __SPEECH_PORT__  host port of the speech server
+#
+# Written against OpenShell 0.1.10 and not yet run there.
+
+version: 1
+
+filesystem_policy:
+  read_only:
+    - /app                  # the engine
+    - /opt/media-venv       # the jobs' Python
+    - /opt/weights          # model weights, bind-mounted read-only from the host
+    - /usr/share/fonts      # render cards
+  read_write:
+    - /sandbox
+    - /tmp
+    - /dev/shm              # torch and ffmpeg shared memory
+    - __WORKSPACE__
+
+landlock:
+  compatibility: best_effort
+
+process:
+  run_as_user: sandbox
+  run_as_group: sandbox
+
+network_policies:
+
+  # The vision model on the host, called by the engine (jobs reach it through
+  # the engine's role proxy on sandbox loopback, so only Node needs this).
+  eyes_model:
+    name: eyes-model
+    endpoints:
+      - host: host.openshell.internal
+        port: __EYES_PORT__
+        protocol: rest
+        enforcement: enforce
+        access: full
+    binaries:
+      - path: /usr/local/bin/node
+
+  # The speech server on the host, called by the engine's speech tool.
+  speech_server:
+    name: speech-server
+    endpoints:
+      - host: host.openshell.internal
+        port: __SPEECH_PORT__
+        protocol: rest
+        enforcement: enforce
+        access: full
+    binaries:
+      - path: /usr/local/bin/node
+
+  # Public sports data, read-only, for the data tools and the jobs that read
+  # the official play-by-play. /usr/bin/python3.12 is the real path of
+  # /opt/media-venv/bin/python (Dockerfile.media checks it).
+  espn:
+    name: espn
+    endpoints:
+      - host: site.api.espn.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: site.web.api.espn.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: sports.core.api.espn.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+      - host: www.espn.com
+        port: 443
+        protocol: rest
+        enforcement: enforce
+        access: read-only
+    binaries:
+      - path: /usr/local/bin/node
+      - path: /usr/bin/python3.12

@@ -748,6 +748,60 @@ describe("media story tools: timelines", () => {
     assert.match(tool.description, /final five minutes/);
   });
 
+  it("media_find_events says how many plays matched before limit cut the list", async () => {
+    const { call } = await make();
+    const { indexId } = await openAndIndex(call); // two plays
+    const cut = ok(await call("media_find_events", { indexArtifactId: indexId, limit: 1 }));
+    assert.deepEqual(cut.events.map((e) => e.eventId), ["ev_1"]);
+    assert.equal(cut.total, 2);
+    const all = ok(await call("media_find_events", { indexArtifactId: indexId }));
+    assert.equal(all.events.length, 2);
+    assert.equal(all.total, 2);
+  });
+
+  it("an empty media_find_events result lists the index's types, sorted; a result with plays does not", async () => {
+    const { call, media } = await make();
+    const { indexId } = await openAndIndex(call); // types 3pt and 2pt
+    const none = ok(await call("media_find_events", { indexArtifactId: indexId, type: "Basket" }));
+    assert.deepEqual(none, { events: [], total: 0, types: ["2pt", "3pt"] });
+    const some = ok(await call("media_find_events", { indexArtifactId: indexId, type: "3pt" }));
+    assert.equal(some.events.length, 1);
+    assert.equal(some.total, 1);
+    assert.equal("types" in some, false);
+    const tool = media.tools.media_find_events;
+    assert.match(tool.description, /types/);
+    assert.match(tool.description, /total/);
+  });
+
+  it("media_find_events rows list the shared artifacts whose facts list the play: newest per kind and facts key, none without facts", async () => {
+    const { call, media, workspaceDir } = await make();
+    const { indexId } = await openAndIndex(call);
+    const share = async (kind, facts, sourceSha256 = SOURCE_SHA) => {
+      const file = join(workspaceDir, `prep-${n++}`);
+      writeFileSync(file, "prepared");
+      return (await new ArtifactStore({ workspaceDir, runId: "an_earlier_run" }).register({
+        kind, path: file, sourceSha256, shared: true, ...(facts ? { facts } : {}),
+      })).id;
+    };
+    const oldTracks = await share("subject-tracks", { eventIds: ["ev_1", "ev_2"] });
+    const tracks = await share("subject-tracks", { eventIds: ["ev_1"], people: 3 });
+    const ball = await share("subject-tracks", { ballEventIds: ["ev_1"] });
+    const identity = await share("subject-identity", { eventIds: ["ev_1", "ev_9"], named: ["ev_1"] });
+    await share("subject-tracks"); // no facts: lists nothing
+    await share("subject-tracks", { eventIds: "ev_2", other: [1, 2] }); // not lists of strings
+    await share("subject-tracks", { eventIds: ["ev_2"] }, "f".repeat(64)); // another source
+    const rows = ok(await call("media_find_events", { indexArtifactId: indexId })).events;
+    const byId = Object.fromEntries(rows.map((r) => [r.eventId, r.prepared]));
+    assert.deepEqual(byId.ev_1, [
+      { artifactId: identity, kind: "subject-identity", as: "eventIds" },
+      { artifactId: identity, kind: "subject-identity", as: "named" },
+      { artifactId: ball, kind: "subject-tracks", as: "ballEventIds" },
+      { artifactId: tracks, kind: "subject-tracks", as: "eventIds" },
+    ]);
+    assert.deepEqual(byId.ev_2, [{ artifactId: oldTracks, kind: "subject-tracks", as: "eventIds" }]);
+    assert.match(media.tools.media_find_events.description, /prepared/);
+  });
+
   it("a clip may name only its eventId: the window comes from the index its lines were checked against, and the renderer gets it", { skip: NO_FFMPEG }, async () => {
     const { call, workspaceDir } = await make();
     const p = await prepared(call);
@@ -830,11 +884,12 @@ describe("media story tools: a voiced story has a voice", { skip: NO_FFMPEG }, (
     wav.write("RIFF", 0); wav.writeUInt32LE(36 + 1600, 4); wav.write("WAVEfmt ", 8); wav.writeUInt32LE(16, 16);
     wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28);
     wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write("data", 36); wav.writeUInt32LE(1600, 40);
-    const service = { down: true };
+    // failAt: the call number (1-based), or the numbers, that fail even while the service is up.
+    const service = { down: true, calls: 0, failAt: 0 };
     const server = http.createServer((req, res) => {
       req.resume();
       req.on("end", () => {
-        if (service.down) {
+        if (service.down || [].concat(service.failAt).includes(++service.calls)) {
           res.statusCode = 503;
           res.end("unavailable");
         } else {
@@ -903,8 +958,102 @@ describe("media story tools: a voiced story has a voice", { skip: NO_FFMPEG }, (
 
     service.down = false;
     const voices = ok(await speak(call, p, ["line_1", "line_2"])).voices.map((v) => v.voiceArtifactId);
-    refused(await call("story_timeline_build", story(p)), "voice_missing");
+    // No longer excused: the voices made are filled in (a captioned segment never goes silent by omission).
+    ok(await call("story_timeline_build", story(p)));
     ok(await call("story_timeline_build", story(p, voices)));
+  });
+
+  it("after two lines fail in one call, the rest are not tried", async () => {
+    const service = await speechService();
+    service.down = false;
+    service.failAt = [2, 3];
+    const { call } = await make({ inference: service.inference });
+    const { indexId } = await openAndIndex(call);
+    const facts = ok(await call("story_facts_collect"));
+    const lines = [WRITER_LINES[0], WRITER_LINES[2], { text: "Jones scores.", cites: ["ev_2"] }, { text: "Jones scores again.", cites: ["ev_2"] }];
+    const checked = ok(await call("story_check_lines", { indexArtifactId: indexId, factsArtifactId: facts.factsArtifactId, lines }));
+    assert.equal(checked.passed.length, 4);
+
+    const r = ok(await call("speech_synthesize", { linesArtifactId: checked.linesArtifactId, lineIds: ["line_1", "line_2", "line_3", "line_4"] }));
+    assert.deepEqual(r.voices.map((v) => v.lineId), ["line_1"]);
+    assert.deepEqual(r.failed.map((f) => [f.lineId, f.code]), [["line_2", "provider_error"], ["line_3", "provider_error"], ["line_4", "not_tried"]]);
+    assert.equal(service.calls, 3); // the service was down, not one line: line 4 would have waited out its timeout too
+  });
+
+  it("a speech failure on line 3 keeps the voices of lines 1 and 2", async () => {
+    const service = await speechService();
+    service.down = false;
+    service.failAt = 3;
+    const { call, media } = await make({ inference: service.inference });
+    const { src, indexId } = await openAndIndex(call);
+    const facts = ok(await call("story_facts_collect"));
+    const lines = [WRITER_LINES[0], WRITER_LINES[2], { text: "Jones scores.", cites: ["ev_2"] }];
+    const checked = ok(await call("story_check_lines", { indexArtifactId: indexId, factsArtifactId: facts.factsArtifactId, lines }));
+    assert.equal(checked.passed.length, 3);
+
+    const r = ok(await call("speech_synthesize", { linesArtifactId: checked.linesArtifactId, lineIds: ["line_1", "line_2", "line_3"] }));
+    assert.deepEqual(r.voices.map((v) => v.lineId), ["line_1", "line_2"]);
+    assert.deepEqual(r.failed, [{ lineId: "line_3", error_code: "speech_failed", code: "provider_error" }]);
+    assert.deepEqual(media.steps.at(-1).artifactIds, r.voices.map((v) => v.voiceArtifactId));
+
+    // The kept voices fit their lines; the failed line may go without one, as before.
+    const [one, two] = r.voices.map((v) => v.voiceArtifactId);
+    ok(await call("story_timeline_build", { timeline: {
+      version: 1, sourceArtifactId: src.sourceArtifactId, linesArtifactId: checked.linesArtifactId,
+      segments: [
+        { kind: "clip", eventId: "ev_1", lineId: "line_1", voiceArtifactId: one },
+        { kind: "card", cardSeconds: 2, lineId: "line_2", voiceArtifactId: two },
+        { kind: "clip", eventId: "ev_2", lineId: "line_3" },
+      ],
+    } }));
+  });
+});
+
+describe("media story tools: a clip carries its own line's voice", { skip: NO_FFMPEG }, () => {
+  const timelineDoc = (workspaceDir, id) =>
+    JSON.parse(readFileSync(JSON.parse(readFileSync(join(workspaceDir, "artifacts", `${id}.json`), "utf8")).artifact.path, "utf8"));
+  const one = (p, linesArtifactId, seg) => ({ timeline: { version: 1, sourceArtifactId: p.src.sourceArtifactId, linesArtifactId, segments: [seg] } });
+
+  it("story_timeline_build refuses a voice spoken for another line (voice_not_line)", async () => {
+    const { call, media } = await make();
+    const p = await prepared(call); // voices[0] says line_1, voices[1] says line_2
+    const r = await call("story_timeline_build", one(p, p.checked.linesArtifactId, { kind: "clip", eventId: "ev_1", lineId: "line_1", voiceArtifactId: p.voices[1] }));
+    refused(r, "voice_not_line");
+    assert.match(r.message, /Segment 0 \(line_1\)/);
+    assert.ok(r.message.includes(p.voices[1]), r.message);
+    assert.ok(r.message.includes(`line_1's voice is ${p.voices[0]}`), r.message);
+    assert.equal(media.steps.at(-1).refused, "voice_not_line");
+    ok(await call("story_timeline_build", one(p, p.checked.linesArtifactId, { kind: "clip", eventId: "ev_1", lineId: "line_1", voiceArtifactId: p.voices[0] })));
+  });
+
+  it("a voice made before the lines were checked again still fits the same text", async () => {
+    const { call } = await make();
+    const p = await prepared(call); // line_2 is "Smith finished with 38 points.", spoken as voices[1]
+    // Checked again with only that line: it is renumbered line_1.
+    const again = ok(await call("story_check_lines", { indexArtifactId: p.indexId, factsArtifactId: p.facts.factsArtifactId, lines: [WRITER_LINES[2]] }));
+    assert.deepEqual(again.passed, [{ lineId: "line_1", text: WRITER_LINES[2].text }]);
+    ok(await call("story_timeline_build", one(p, again.linesArtifactId, { kind: "card", cardSeconds: 2, lineId: "line_1", voiceArtifactId: p.voices[1] })));
+    // The voice the old line_1 had says other words.
+    refused(await call("story_timeline_build", one(p, again.linesArtifactId, { kind: "card", cardSeconds: 2, lineId: "line_1", voiceArtifactId: p.voices[0] })), "voice_not_line");
+  });
+
+  it("a clip with a line and no voice gets that line's voice", async () => {
+    const { call, workspaceDir } = await make();
+    const p = await prepared(call);
+    const built = ok(await call("story_timeline_build", one(p, p.checked.linesArtifactId, { kind: "clip", eventId: "ev_1", lineId: "line_1" })));
+    assert.equal(timelineDoc(workspaceDir, built.timelineArtifactId).segments[0].voiceArtifactId, p.voices[0]);
+  });
+
+  it("two clips of the same play -> clip_repeats", async () => {
+    const { call } = await make();
+    const p = await prepared(call);
+    const t = {
+      version: 1, sourceArtifactId: p.src.sourceArtifactId, linesArtifactId: p.checked.linesArtifactId,
+      segments: [{ kind: "clip", eventId: "ev_1", lineId: "line_1", voiceArtifactId: p.voices[0] }, { kind: "clip", eventId: "ev_2" }, { kind: "clip", eventId: "ev_1" }],
+    };
+    const r = await call("story_timeline_build", { timeline: t });
+    refused(r, "clip_repeats");
+    assert.match(r.message, /Segments 0 and 2/);
   });
 });
 
@@ -914,6 +1063,25 @@ describe("media story tools: event index", () => {
       const { call } = await make();
       const { indexId } = await openAndIndex(call, mode);
       refused(await call("media_find_events", { indexArtifactId: indexId }), "bad_index");
+    }
+  });
+
+  it("an event may carry numbers (at most 8 finite numbers) a line citing it may say; anything else there -> bad_index", async () => {
+    const index = async (numbers) => {
+      const { call } = await make();
+      const src = ok(await call("media_source_open", { path: "media/game.mp4" }));
+      const events = [{ ...EVENTS[0], label: "Smith 3PT jump shot (A 32, B 21)", numbers }, EVENTS[1]];
+      const job = ok(await call("media_job_start", { skill: SKILL, kind: "make-index", input: { events }, sourceArtifactId: src.sourceArtifactId }));
+      const st = ok(await call("media_job_status", { jobId: job.jobId, waitSec: 30 }));
+      return { call, indexId: st.artifacts[0].artifactId };
+    };
+    const good = await index([11]);
+    ok(await good.call("media_find_events", { indexArtifactId: good.indexId }));
+    const lead = ok(await good.call("story_check_lines", { indexArtifactId: good.indexId, lines: [{ text: "Smith's side leads by eleven.", cites: ["ev_1"] }] }));
+    assert.equal(lead.verdicts[0].ok, true, JSON.stringify(lead.verdicts));
+    for (const numbers of [["11"], [1, 2, 3, 4, 5, 6, 7, 8, 9], 11, null]) {
+      const bad = await index(numbers);
+      refused(await bad.call("media_find_events", { indexArtifactId: bad.indexId }), "bad_index");
     }
   });
 });
@@ -950,6 +1118,84 @@ describe("media story tools: facts and checks", () => {
     const r2 = ok(await builtIn.call("story_check_lines", { indexArtifactId: b.indexId, lines: [WRITER_LINES[0]] }));
     assert.equal(r2.checker, "built-in");
     assert.equal(builtIn.media.steps.at(-1).checker, "built-in");
+  });
+});
+
+describe("media story tools: an id the model wrote into a line's text", () => {
+  // As on 27 Nov 2026: the model put the cited id into the text, and its digits failed unsupported_number.
+  const ID = "ev_401705451338";
+  const GREEN = { eventId: ID, actionId: "401705451338", period: 2, clockSec: 100, label: "Green layup", type: "2pt", people: ["Dee Green"], videoSec: 10, startSec: 8, endSec: 12 };
+  /** An index holding EVENTS and an event whose id has a long number in it. */
+  async function indexWithLongId(call) {
+    const src = ok(await call("media_source_open", { path: "media/game.mp4" }));
+    const job = ok(await call("media_job_start", { skill: SKILL, kind: "make-index", input: { events: [...EVENTS, GREEN] }, sourceArtifactId: src.sourceArtifactId }));
+    const st = ok(await call("media_job_status", { jobId: job.jobId, waitSec: 30 }));
+    assert.equal(st.state, "succeeded", st.error);
+    return { src, indexId: st.artifacts.find((a) => a.kind === "event-index").artifactId };
+  }
+  const linesDoc = (workspaceDir, id) =>
+    JSON.parse(readFileSync(JSON.parse(readFileSync(join(workspaceDir, "artifacts", `${id}.json`), "utf8")).artifact.path, "utf8"));
+  const check = (call, indexId, lines) => call("story_check_lines", { indexArtifactId: indexId, lines });
+
+  it("a line ending [<its cited id>] passes as the line without it does, and the id is gone from passed, verdicts and lines-checked", async () => {
+    const { call, workspaceDir } = await make();
+    const { indexId } = await indexWithLongId(call);
+    const plain = "Green scores on the layup.";
+    const without = ok(await check(call, indexId, [{ text: plain, cites: [ID] }]));
+    assert.deepEqual(without.verdicts, [{ text: plain, ok: true, reasons: [] }]);
+    const withId = ok(await check(call, indexId, [{ text: `${plain} [${ID}]`, cites: [ID] }]));
+    assert.deepEqual(withId.verdicts, [{ text: plain, ok: true, reasons: [] }]);
+    assert.deepEqual(withId.passed, [{ lineId: "line_1", text: plain }]);
+    assert.deepEqual(linesDoc(workspaceDir, withId.linesArtifactId).lines, [{ text: plain, cites: [ID], lineId: "line_1" }]);
+  });
+
+  it("(id), [id, id], [ id id ] and a group mid-text are taken out too", async () => {
+    const { call } = await make();
+    const { indexId } = await indexWithLongId(call);
+    const r = ok(await check(call, indexId, [
+      { text: `Green scores on the layup (${ID}).`, cites: [ID] },
+      { text: `Smith hits from deep, then Green scores. [ev_1, ${ID}]`, cites: ["ev_1", ID] },
+      { text: `Smith [ ev_1 ${ID} ] hits from deep , Green answers !`, cites: ["ev_1", ID] },
+    ]));
+    assert.deepEqual(r.passed.map((l) => l.text), [
+      "Green scores on the layup.",
+      "Smith hits from deep, then Green scores.",
+      "Smith hits from deep, Green answers!",
+    ]);
+    assert.deepEqual(r.verdicts.map((v) => v.ok), [true, true, true]);
+  });
+
+  it("a bracket holding a word, or an id the line does not cite, stays in the text", async () => {
+    const { call } = await make({ kinds: ["make-index"] });
+    const { indexId } = await indexWithLongId(call);
+    const texts = ["Smith hits from deep [again].", "Smith hits from deep. [ev_2]", "Smith hits from deep (ev_1, wow)."];
+    const r = ok(await check(call, indexId, texts.map((text) => ({ text, cites: ["ev_1"] }))));
+    assert.deepEqual(r.verdicts.map((v) => v.text), texts);
+    const uncited = await check(call, indexId, [{ text: `Green scores. [${ID}]`, cites: ["ev_1"] }]);
+    assert.equal(ok(uncited).verdicts[0].text, `Green scores. [${ID}]`);
+    assert.deepEqual(uncited.verdicts[0].reasons, ["unsupported_number"]);
+  });
+
+  it("a text that is only an id group -> invalid_input", async () => {
+    const { call } = await make();
+    const { indexId } = await indexWithLongId(call);
+    refused(await check(call, indexId, [{ text: `[${ID}]`, cites: [ID] }]), "invalid_input");
+    refused(await check(call, indexId, [{ text: ` (ev_1, ${ID}) `, cites: ["ev_1", ID] }]), "invalid_input");
+  });
+
+  it("a voice made for the checked line still matches it in story_timeline_build", { skip: NO_FFMPEG }, async () => {
+    const { call } = await make();
+    const { src, indexId } = await indexWithLongId(call);
+    const first = ok(await check(call, indexId, [{ text: `Green scores on the layup. [${ID}]`, cites: [ID] }]));
+    const voice = ok(await call("speech_synthesize", { linesArtifactId: first.linesArtifactId, lineIds: ["line_1"] })).voices[0].voiceArtifactId;
+    const timeline = (linesArtifactId) => ({ timeline: {
+      version: 1, sourceArtifactId: src.sourceArtifactId, linesArtifactId,
+      segments: [{ kind: "clip", eventId: ID, lineId: "line_1", voiceArtifactId: voice }],
+    } });
+    ok(await call("story_timeline_build", timeline(first.linesArtifactId)));
+    // The same words checked again without the id: the voice fits them.
+    const again = ok(await check(call, indexId, [{ text: "Green scores on the layup.", cites: [ID] }]));
+    ok(await call("story_timeline_build", timeline(again.linesArtifactId)));
   });
 });
 
@@ -1115,6 +1361,27 @@ describe("media story tools: prep jobs outlive the run", () => {
     ok(await run2.call("media_find_events", { indexArtifactId: indexId }));
     // A job of another run that is not a prep job stays unknown.
     refused(await run2.call("media_job_status", { jobId: h.jobId }), "unknown_job");
+  });
+
+  it("a prep job's metadata is shared beside its index, and a later run hands it to a job that names it", async () => {
+    const workspaceDir = newWorkspace();
+    const prep = newPrep(workspaceDir);
+    const run1 = await make({ workspaceDir, prep, kinds: PREP_KINDS });
+    const src = ok(await run1.call("media_source_open", { path: "media/game.mp4" }));
+    const p = ok(await prepIndex(run1.call, src.sourceArtifactId, { mode: "metadata" }));
+    assert.equal(ok(await run1.call("media_job_status", { jobId: p.jobId, waitSec: 30 })).state, "succeeded");
+
+    const run2 = await make({ workspaceDir, prep, kinds: PREP_KINDS });
+    const again = ok(await run2.call("media_source_open", { path: "media/game.mp4" }));
+    assert.deepEqual(again.shared.map((a) => a.kind).sort(), ["event-index", "metadata"]);
+    const meta = again.shared.find((a) => a.kind === "metadata").artifactId;
+    const job = ok(await run2.call("media_job_start", { skill: SKILL, kind: "hand-off", input: { meta } }));
+    const st = ok(await run2.call("media_job_status", { jobId: job.jobId, waitSec: 30 }));
+    assert.equal(st.facts.artifacts[meta].kind, "metadata");
+    assert.deepEqual(JSON.parse(readFileSync(st.facts.artifacts[meta].path, "utf8")), { board: ["ARMY", "USAF"] });
+    // An index id is not a metadata id.
+    const index = again.shared.find((a) => a.kind === "event-index").artifactId;
+    refused(await run2.call("media_job_start", { skill: SKILL, kind: "hand-off", input: { meta: index } }), "artifact_wrong_kind");
   });
 
   it("closing the prep jobs cancels a running one", async () => {
@@ -1417,5 +1684,176 @@ describe("engine wiring", () => {
     const { engine } = storyEngine({});
     await engine.runDetailed("Make the story.", { historyMode: "caller" });
     assert.deepEqual(engine._runToolResults, []);
+  });
+});
+
+describe("media story tools: a job runs after other jobs (after, fromJob)", () => {
+  const KINDS = [...APPROVED, "prep-index", "prep-track"];
+  function newPrep(workspaceDir) {
+    const prep = new MediaPrep({ config: { workspaceDir }, inference: INFERENCE, env: process.env });
+    disposers.push(() => prep.close());
+    return prep;
+  }
+  async function opened(over = {}) {
+    const workspaceDir = over.workspaceDir ?? newWorkspace();
+    const prep = over.prep ?? newPrep(workspaceDir);
+    const run = await make({ workspaceDir, prep, kinds: KINDS, ...over });
+    const src = ok(await run.call("media_source_open", { path: "media/game.mp4" }));
+    return { ...run, prep, src };
+  }
+  const index = (call, src, input = {}) =>
+    call("media_job_start", { skill: SKILL, kind: "prep-index", input: { events: EVENTS, ...input }, sourceArtifactId: src.sourceArtifactId });
+  const track = (call, src, input) => call("media_job_start", { skill: SKILL, kind: "prep-track", input, sourceArtifactId: src.sourceArtifactId });
+  const statusFile = (workspaceDir, jobId) => JSON.parse(readFileSync(join(workspaceDir, "jobs", jobId, "status.json"), "utf8"));
+
+  it("index -> track -> hand-off started in one go: each waits queued, then runs on its parent's artifact; steps and manifest record after", async () => {
+    const { call, media, src } = await opened();
+    const p1 = ok(await index(call, src, { sleep: 1 }));
+    const p2 = ok(await track(call, src, { index: { fromJob: p1.jobId } }));
+    assert.deepEqual([p2.state, p2.prep, p2.after, p2.waitingFor], ["queued", true, [p1.jobId], [p1.jobId]]);
+    const h = ok(await call("media_job_start", { skill: SKILL, kind: "hand-off", input: { tracks: { fromJob: p2.jobId } } }));
+    assert.equal(h.state, "queued");
+    const q = ok(await call("media_job_status", { jobId: h.jobId }));
+    assert.deepEqual([q.state, q.after, q.waitingFor], ["queued", [p2.jobId], [p2.jobId]]);
+
+    const done = ok(await call("media_job_status", { jobId: h.jobId, waitSec: 30 }));
+    assert.equal(done.state, "succeeded", done.error);
+    const s1 = ok(await call("media_job_status", { jobId: p1.jobId }));
+    const s2 = ok(await call("media_job_status", { jobId: p2.jobId }));
+    const indexId = s1.artifacts.find((a) => a.kind === "event-index").artifactId;
+    const tracksId = s2.artifacts[0].artifactId;
+    assert.deepEqual(Object.keys(s2.facts.artifacts), [indexId], "track got the index its parent made");
+    assert.equal(s2.facts.artifacts[indexId].kind, "event-index");
+    assert.deepEqual(Object.keys(done.facts.artifacts), [tracksId], "hand-off got the tracks its parent made");
+    assert.deepEqual(s2.after, [p1.jobId]);
+    assert.equal("waitingFor" in s2, false);
+
+    const starts = media.steps.filter((s) => s.tool === "media_job_start");
+    assert.deepEqual(starts.map((s) => s.after), [undefined, [p1.jobId], [p2.jobId]]);
+    assert.deepEqual(starts[1].input.input, { index: { fromJob: p1.jobId } });
+    const recorded = buildRunManifest({
+      sportsclawVersion: "test", provider: "openai", model: "m", sampling: {}, maxOutputTokens: 1, maxTurns: 1, thinkingBudget: 0, env: {},
+      trace: { offeredTools: [], toolSurfaceSha256: "x", providerWarnings: [], parallelAgents: false, mediaSteps: media.steps },
+    }).run.media_steps.filter((s) => s.tool === "media_job_start");
+    assert.deepEqual(recorded.map((s) => s.after), [undefined, [p1.jobId], [p2.jobId]]);
+  });
+
+  it("a parent that fails fails its dependents with dependency_failed naming it, down the chain, with status.json", async () => {
+    const { call, src, workspaceDir } = await opened();
+    const p1 = ok(await index(call, src));
+    const p2 = ok(await track(call, src, { index: { fromJob: p1.jobId }, fail: 1 }));
+    const h = ok(await call("media_job_start", { skill: SKILL, kind: "hand-off", input: { tracks: { fromJob: p2.jobId } } }));
+    const st = ok(await call("media_job_status", { jobId: h.jobId, waitSec: 30 }));
+    assert.equal(st.state, "failed");
+    assert.match(st.error, new RegExp(`^dependency_failed: job ${p2.jobId} failed \\(exit_code\\)`));
+    const file = statusFile(workspaceDir, h.jobId);
+    assert.deepEqual([file.state, file.errorCode], ["failed", "dependency_failed"]);
+    assert.match(file.error, new RegExp(p2.jobId));
+    // Once the parent has failed, a new dependent is refused at start.
+    refused(await call("media_job_start", { skill: SKILL, kind: "hand-off", input: { tracks: { fromJob: p2.jobId } } }), "dependency_failed");
+  });
+
+  it("a cancelled parent fails its dependent; a cancelled queued job ends canceled and never starts", async () => {
+    const { call, src, workspaceDir } = await opened();
+    const p1 = ok(await index(call, src, { sleep: 30 }));
+    const p2 = ok(await track(call, src, { index: { fromJob: p1.jobId } }));
+    const p3 = ok(await track(call, src, { index: { fromJob: p1.jobId } }));
+    const c3 = ok(await call("media_job_cancel", { jobId: p3.jobId }));
+    assert.equal(c3.state, "canceled");
+    assert.deepEqual([statusFile(workspaceDir, p3.jobId).state, statusFile(workspaceDir, p3.jobId).errorCode], ["canceled", "canceled"]);
+    ok(await call("media_job_cancel", { jobId: p1.jobId }));
+    const st = ok(await call("media_job_status", { jobId: p2.jobId, waitSec: 30 }));
+    assert.equal(st.state, "failed");
+    assert.match(st.error, new RegExp(`^dependency_failed: job ${p1.jobId} canceled`));
+    assert.equal(existsSync(join(workspaceDir, "jobs", p3.jobId, "out")), false, "the cancelled job never ran");
+  });
+
+  it("refused at start: unknown parent, a kind the parent does not make, another source, another workspace, bad input", async () => {
+    const { call, src, workspaceDir } = await opened();
+    const p1 = ok(await index(call, src, { sleep: 5 }));
+    // A job can only name jobs already started, so no chain can loop back on itself.
+    refused(await track(call, src, { index: { fromJob: "job_0000000000000000" } }), "dependency_unknown");
+    refused(await call("media_job_start", { skill: SKILL, kind: "hand-off", input: {}, after: ["job_1234567890abcdef"] }), "dependency_unknown");
+    // hand-off's "tracks" takes subject-tracks; prep-index makes event-index and metadata.
+    const kind = await call("media_job_start", { skill: SKILL, kind: "hand-off", input: { tracks: { fromJob: p1.jobId } } });
+    refused(kind, "dependency_kind");
+    assert.match(kind.message, /subject-tracks/);
+    // A second video in the workspace is another source.
+    writeFileSync(join(workspaceDir, "media", "other.mp4"), "other bytes");
+    const other = ok(await call("media_source_open", { path: "media/other.mp4" }));
+    refused(await track(call, other, { index: { fromJob: p1.jobId } }), "dependency_source");
+    // Input checks run now, with the placeholder standing in for an id.
+    refused(await track(call, src, { index: { fromJob: p1.jobId }, sleep: "long" }), "invalid_input");
+    refused(await track(call, src, { index: { fromJob: 7 } }), "invalid_input");
+    refused(await call("media_job_start", { skill: SKILL, kind: "hand-off", input: {}, after: "job_x" }), "invalid_input");
+    // A prep job of an engine whose workspace is another one.
+    const elsewhere = newWorkspace();
+    const prep2 = newPrep(elsewhere);
+    const run2 = await make({ workspaceDir: elsewhere, prep: prep2, kinds: KINDS });
+    const src2 = ok(await run2.call("media_source_open", { path: "media/game.mp4" }));
+    const far = ok(await index(run2.call, src2, { sleep: 5 }));
+    const mixed = await make({ workspaceDir, prep: prep2, kinds: KINDS });
+    const src3 = ok(await mixed.call("media_source_open", { path: "media/game.mp4" }));
+    refused(await track(mixed.call, src3, { index: { fromJob: far.jobId } }), "dependency_workspace");
+  });
+
+  it("parents already done: the job starts at once with their artifacts; one with no artifact of the kind -> dependency_output", async () => {
+    const { call, src } = await opened();
+    const p1 = ok(await index(call, src));
+    assert.equal(ok(await call("media_job_status", { jobId: p1.jobId, waitSec: 30 })).state, "succeeded");
+    const p2 = ok(await track(call, src, { index: { fromJob: p1.jobId } }));
+    assert.equal(p2.state, "running");
+    assert.deepEqual(p2.after, [p1.jobId]);
+    assert.equal(ok(await call("media_job_status", { jobId: p2.jobId, waitSec: 30 })).state, "succeeded");
+    // prep-index without mode "metadata" makes no metadata.
+    refused(await call("media_job_start", { skill: SKILL, kind: "hand-off", input: { meta: { fromJob: p1.jobId } } }), "dependency_output");
+    // Queued, the same mistake fails the job when its parent is done; two tracks are as bad as none.
+    const p3 = ok(await track(call, src, { index: { fromJob: p1.jobId }, mode: "twice", sleep: 1 }));
+    const h = ok(await call("media_job_start", { skill: SKILL, kind: "hand-off", input: { tracks: { fromJob: p3.jobId } } }));
+    const st = ok(await call("media_job_status", { jobId: h.jobId, waitSec: 30 }));
+    assert.equal(st.state, "failed");
+    assert.match(st.error, /^dependency_output: Job job_[0-9a-f]+ made 2 subject-tracks artifacts/);
+  });
+
+  it("approval is checked when a queued job starts: a bundle changed meanwhile -> bundle_changed, nothing runs", async () => {
+    const copy = join(tmp, `packs-${n++}`, SKILL);
+    cpSync(pack, copy, { recursive: true });
+    const { call, src } = await opened({ guides: [{ id: SKILL, name: SKILL, description: "", body: "", dir: copy }] });
+    const p1 = ok(await index(call, src, { sleep: 1 }));
+    const p2 = ok(await track(call, src, { index: { fromJob: p1.jobId } }));
+    appendFileSync(join(copy, "scripts", "track.py"), "\n# changed\n");
+    const st = ok(await call("media_job_status", { jobId: p2.jobId, waitSec: 30 }));
+    assert.equal(st.state, "failed");
+    assert.match(st.error, /^bundle_changed: /);
+  });
+
+  it("queued prep jobs outlive their run; a queued non-prep job is cancelled with it; closing the prep jobs cancels a queued one", async () => {
+    const workspaceDir = newWorkspace();
+    const prep = newPrep(workspaceDir);
+    const run1 = await opened({ workspaceDir, prep });
+    const p1 = ok(await index(run1.call, run1.src, { sleep: 1 }));
+    const p2 = ok(await track(run1.call, run1.src, { index: { fromJob: p1.jobId } }));
+    const h = ok(await run1.call("media_job_start", { skill: SKILL, kind: "hand-off", input: { tracks: { fromJob: p2.jobId } } }));
+    await run1.media.dispose();
+    assert.equal(ok(await run1.call("media_job_status", { jobId: h.jobId })).state, "canceled");
+    const run2 = await make({ workspaceDir, prep, kinds: KINDS });
+    const st = ok(await run2.call("media_job_status", { jobId: p2.jobId, waitSec: 30 }));
+    assert.equal(st.state, "succeeded", st.error);
+    const again = ok(await run2.call("media_source_open", { path: "media/game.mp4" }));
+    assert.ok(again.shared.some((a) => a.artifactId === st.artifacts[0].artifactId), "the tracks are shared for the source");
+
+    const slow = ok(await index(run2.call, again, { sleep: 30 }));
+    const waiting = ok(await track(run2.call, again, { index: { fromJob: slow.jobId } }));
+    await prep.close();
+    assert.equal(ok(await run2.call("media_job_status", { jobId: waiting.jobId })).state, "canceled");
+    assert.equal(statusFile(workspaceDir, waiting.jobId).state, "canceled");
+  });
+
+  it("a queued prep job holds one of the 4 prep places (prep_busy)", async () => {
+    const { call, src, prep } = await opened();
+    const p1 = ok(await index(call, src, { sleep: 30 }));
+    for (let i = 0; i < 3; i++) ok(await track(call, src, { index: { fromJob: p1.jobId } }));
+    refused(await track(call, src, { index: { fromJob: p1.jobId } }), "prep_busy");
+    await prep.close();
   });
 });

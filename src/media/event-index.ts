@@ -18,7 +18,15 @@ export interface IndexedEvent {
   videoSec: number;
   startSec: number;
   endSec: number;
+  /**
+   * Numbers a line citing this event may say besides those in its label, people and clock, which the skill's
+   * index job worked out (a lead from the score its label shows, say). At most MAX_EVENT_NUMBERS.
+   */
+  numbers?: number[];
 }
+
+/** Most `numbers` one indexed event may carry. */
+export const MAX_EVENT_NUMBERS = 8;
 
 export interface EventIndex {
   version: 1;
@@ -88,6 +96,14 @@ export function findEvents(
     typeof q.limit === "number" && Number.isInteger(q.limit)
       ? Math.min(MAX_FIND_LIMIT, Math.max(1, q.limit))
       : DEFAULT_FIND_LIMIT;
+  return matchEvents(index, q).slice(0, limit);
+}
+
+/** Every event findEvents' filters keep, in index order. It ignores limit. */
+export function matchEvents(
+  index: EventIndex,
+  q: { text?: string; people?: string[]; period?: number; clockMinSec?: number; clockMaxSec?: number; type?: string },
+): IndexedEvent[] {
   const queryWords = q.text ? words(q.text) : [];
   const wantPeople = (q.people ?? []).map((p) => p.trim().toLowerCase());
   const wantType = q.type?.trim().toLowerCase();
@@ -107,7 +123,6 @@ export function findEvents(
       if (!wantPeople.every((p) => have.has(p))) continue;
     }
     out.push(e);
-    if (out.length >= limit) break;
   }
   return out;
 }

@@ -40,7 +40,11 @@
  *     a caption (lineId) and no voiceArtifactId, unless the latest speech_synthesize call for that line in this
  *     run failed in the speech service (`speech_failed`). Checked when the timeline is built, not at render: a
  *     timeline artifact is only ever made here, in this run, so none reaches a renderer unchecked, and the
- *     agent learns of it one cheap call earlier than a render.
+ *     agent learns of it one cheap call earlier than a render. A segment's voice must speak its line's exact
+ *     text (sha256, recorded when speech_synthesize made it; `voice_not_line`), so a voice survives a new check
+ *     that renumbers the lines; a captioned segment with no voice gets this run's voice for its text, if any.
+ *     A speech_synthesize call keeps the voices it made when some of its lines fail (`failed`); it is refused
+ *     (speech_failed) only when no line was spoken. Two clips of one eventId are refused (`clip_repeats`).
  *   - Renderers: a kind whose produces includes "video" runs only through story_render; media_job_start
  *     refuses it (`renderer_only`), so a renderer never gets a timeline the engine did not resolve.
  *     story_render's optional `input` (never `timeline`) is merged as { timeline, ...input }, validated
@@ -59,6 +63,13 @@
  *     them, and media_job_status / media_job_cancel take a prep job's id from any run on that engine. A run
  *     may start config.maxJobsPerRun prep jobs, besides its own jobs. Without ctx.prep the tools keep their
  *     own MediaPrep and dispose closes it.
+ *   - Chained jobs: in media_job_start's input, `{ "fromJob": "<jobId>" }` where an x-artifact-kind property expects
+ *     an id stands for the one artifact of that kind the job will make; `after` names more jobs to wait for. Every
+ *     check that needs no parent artifact runs at the call (dependency_* codes, inputSchema with a stand-in id,
+ *     source, rights, budgets); the job is queued (startAfter) and, once its parents have succeeded, built by the
+ *     same requestFor a direct start uses, so artifact, source, rights and bundle checks are the same. Parents
+ *     must already exist, so no cycle can be written. A prep kind queues on ctx.prep (outlives the run), any
+ *     other kind on this run's runner (cancelled by dispose).
  */
 
 import { createHash, randomBytes } from "node:crypto";
@@ -74,8 +85,8 @@ import { SpeechRouteError, synthesizeSpeech } from "../inference/speech.js";
 import type { HostToolDef, RunToolResult, SkillGuide } from "../types.js";
 import { ArtifactError, ArtifactStore, hashFile } from "./artifacts.js";
 import { approvedJobBundles, type ApprovedBundle, type JobKindDecl } from "./bundle.js";
-import { findEvents, type EventIndex, type IndexedEvent } from "./event-index.js";
-import { DEFAULT_MAX_JOBS_PER_RUN, JobError, LocalJobRunner, rightsCleared, type JobArtifactRef, type JobRecord, type JobRunner } from "./jobs.js";
+import { DEFAULT_FIND_LIMIT, MAX_EVENT_NUMBERS, MAX_FIND_LIMIT, findEvents, matchEvents, type EventIndex, type IndexedEvent } from "./event-index.js";
+import { DEFAULT_MAX_JOBS_PER_RUN, JobError, LocalJobRunner, inputErrors, rightsCleared, type JobArtifactRef, type JobRecord, type JobRunner } from "./jobs.js";
 import { LinesError, checkLines, collectFacts, draftLines, jobLineChecker, type CheckedLine, type DraftLine, type Fact, type LineChecker } from "./lines.js";
 import { MediaPrep, type PrepSink } from "./prep.js";
 import { renderPlain } from "./render-plain.js";
@@ -106,6 +117,8 @@ export interface MediaStep {
   /** Empty for a refused step. */
   artifactIds: string[];
   jobId?: string;
+  /** media_job_start: the jobs the started job runs after (its `after` and the jobs its placeholders name). */
+  after?: string[];
   /** story_check_lines: the checker that ran, "<skill>/check-lines" or "built-in". */
   checker?: string;
   /** The error_code the call returned (e.g. job_budget, bundle_changed); absent when the call succeeded. */
@@ -234,6 +247,35 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === "object" && !Array.isArray(v);
 }
 
+/** Most jobs one job may run after. */
+export const MAX_AFTER = 8;
+
+/** `{ "fromJob": "<jobId>" }`, written where an artifact id is expected: the artifact of that kind the job will make. */
+function placeholderJob(v: unknown): string | undefined {
+  return isPlainObject(v) && Object.keys(v).length === 1 && typeof v.fromJob === "string" && v.fromJob !== "" ? v.fromJob.slice(0, 100) : undefined;
+}
+
+/**
+ * A copy of `input` with each placeholder in an x-artifact-kind property (the value, or an element of a list)
+ * replaced by `fn(jobId, kind, key)`. Placeholders anywhere else are left as they are (plain input).
+ */
+function withPlaceholders(decl: JobKindDecl, input: Record<string, unknown>, fn: (jobId: string, kind: ArtifactKind, key: string) => string): Record<string, unknown> {
+  const props = isPlainObject(decl.inputSchema.properties) ? decl.inputSchema.properties : {};
+  const out = { ...input };
+  for (const [key, prop] of Object.entries(props)) {
+    if (!isPlainObject(prop) || !Object.hasOwn(input, key)) continue;
+    const kind = prop["x-artifact-kind"];
+    if (typeof kind !== "string" || !(ARTIFACT_KINDS as readonly string[]).includes(kind)) continue;
+    const swap = (x: unknown) => {
+      const jobId = placeholderJob(x);
+      return jobId === undefined ? x : fn(jobId, kind as ArtifactKind, key);
+    };
+    const v = input[key];
+    out[key] = Array.isArray(v) ? v.map(swap) : swap(v);
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // Input readers: the model's arguments are untrusted.
 // ---------------------------------------------------------------------------
@@ -283,12 +325,31 @@ function draftLinesArg(a: Record<string, unknown>): DraftLine[] {
   if (!Array.isArray(v) || v.length === 0 || v.length > MAX_LINES || !v.every(good)) {
     refuse("invalid_input", `"lines" must be 1 to ${MAX_LINES} lines of { text, cites: string[] }.`);
   }
-  return (v as DraftLine[]).map((l) => ({ text: l.text, cites: [...l.cites] }));
+  const lines = (v as DraftLine[]).map((l) => ({ text: withoutOwnCites(l.text, l.cites), cites: [...l.cites] }));
+  if (lines.some((l) => l.text === "")) refuse("invalid_input", `"lines" must be 1 to ${MAX_LINES} lines of { text, cites: string[] }.`);
+  return lines;
+}
+
+/** A line's text is spoken and drawn, so a group like "[ev_12]" or "(ev_12, fact_1)" holding only the line's own cites comes out. */
+function withoutOwnCites(text: string, cites: string[]): string {
+  let removed = false;
+  const out = text.replace(/\[([^[\]]*)\]|\(([^()]*)\)/g, (group, square: string | undefined, round: string | undefined) => {
+    const ids = (square ?? round ?? "").split(/[\s,]+/).filter((id) => id !== "");
+    if (ids.length === 0 || !ids.every((id) => cites.includes(id))) return group;
+    removed = true;
+    return "";
+  });
+  return removed ? out.replace(/\s+/g, " ").replace(/ ([.,!?;:])/g, "$1").trim() : text;
 }
 
 function clock(sec: number): string {
   const s = Math.max(0, Math.round(sec));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+/** What binds a voice to a line: the sha256 of the exact text it speaks. */
+function textHash(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
 }
 
 // ---------------------------------------------------------------------------
@@ -308,9 +369,11 @@ const EVENT_KEYS = "actionId,clockSec,endSec,eventId,label,people,period,startSe
 
 function isIndexedEvent(e: unknown): e is IndexedEvent {
   const finite = (v: unknown) => typeof v === "number" && Number.isFinite(v);
+  if (!isPlainObject(e)) return false;
+  const { numbers, ...rest } = e;
   return (
-    isPlainObject(e) &&
-    Object.keys(e).sort().join(",") === EVENT_KEYS &&
+    (numbers === undefined || (Array.isArray(numbers) && numbers.length <= MAX_EVENT_NUMBERS && numbers.every(finite))) &&
+    Object.keys(rest).sort().join(",") === EVENT_KEYS &&
     typeof e.eventId === "string" && e.eventId !== "" &&
     typeof e.actionId === "string" &&
     typeof e.period === "number" && Number.isInteger(e.period) && e.period >= 1 &&
@@ -328,7 +391,7 @@ function parseIndex(doc: unknown, sourceShas: string[]): EventIndex {
   }
   if (doc.version !== 1) bad("version must be 1");
   if (typeof doc.sourceSha256 !== "string" || !sourceShas.includes(doc.sourceSha256)) bad("it is for another source");
-  if (!Array.isArray(doc.events) || !doc.events.every(isIndexedEvent)) bad("each event must have exactly the indexed-event fields");
+  if (!Array.isArray(doc.events) || !doc.events.every(isIndexedEvent)) bad(`each event must have exactly the indexed-event fields, and optionally numbers: a list of at most ${MAX_EVENT_NUMBERS} numbers`);
   const ids = new Set((doc.events as IndexedEvent[]).map((e) => e.eventId));
   if (ids.size !== (doc.events as IndexedEvent[]).length) bad("event ids repeat");
   const skippedOk = (s: unknown) =>
@@ -382,8 +445,14 @@ const SCHEMAS: Record<MediaToolName, Record<string, unknown>> = {
     properties: {
       skill: { type: "string" },
       kind: { type: "string" },
-      input: { type: "object", description: "The job's input, as its skill's jobs.json schema describes." },
+      input: {
+        type: "object",
+        description:
+          "The job's input, as its skill's jobs.json schema describes. Where it takes an artifact id, " +
+          '{ "fromJob": "<jobId>" } stands for the artifact of that kind the job will make.',
+      },
       sourceArtifactId: ID,
+      after: { ...IDS, description: "Job ids this job must run after, besides those its fromJob placeholders name." },
     },
     required: ["skill", "kind", "input"],
   },
@@ -426,7 +495,7 @@ const SCHEMAS: Record<MediaToolName, Record<string, unknown>> = {
       factsArtifactId: ID,
       lines: {
         type: "array",
-        items: { type: "object", properties: { text: { type: "string" }, cites: IDS }, required: ["text", "cites"] },
+        items: { type: "object", properties: { text: { type: "string", description: "Only the words spoken: ids go in cites, not in text." }, cites: IDS }, required: ["text", "cites"] },
       },
     },
     required: ["indexArtifactId", "lines"],
@@ -479,26 +548,37 @@ function descriptionsFor(kinds: JobKindDecl[], guideSkills: string[]): Record<Me
     : "none";
   return {
     media_source_open: "Open a video in the media workspace as this run's source. Returns its artifact id, duration and the artifacts already prepared for it.",
-    media_job_start: `Start an approved media job. Approved kinds: ${list}.`,
-    media_job_status: "A job's state; when it is done, its artifact ids and facts.",
+    media_job_start:
+      "Start an approved media job. To chain jobs, start them all now: in a later job's input put " +
+      '{ "fromJob": "<earlier jobId>" } where the earlier job\'s artifact id goes. The job is queued until the jobs it ' +
+      "names succeed, then started with their artifacts; if one fails, it fails with dependency_failed. " +
+      `Approved kinds: ${list}.`,
+    media_job_status: "A job's state (queued jobs list the jobs they wait for in waitingFor); when it is done, its artifact ids and facts.",
     media_job_cancel: "Cancel a running job.",
     media_find_events:
       "Search an event-index artifact for plays. Returns eventId, period, clock, label, people, type, and where the play is in the " +
       "video: videoSec and its clip window startSec-endSec. For a stretch of the game, filter by clock instead of reading clocks " +
       "off the rows: clockMinSec and clockMaxSec bound the game clock in seconds, as the clock column shows it (5:00 is 300), " +
       "within the period you give. On a clock that counts down, the final five minutes of a period are that period with " +
-      "clockMaxSec 300; on a clock that counts up, use clockMinSec.",
+      "clockMaxSec 300; on a clock that counts up, use clockMinSec. type is one of the index's types, written exactly; an " +
+      `empty result lists them in types. total counts every match: limit (${DEFAULT_FIND_LIMIT} unless given, at most ${MAX_FIND_LIMIT}) only cuts the list. ` +
+      "A row's prepared lists the shared artifacts already made for that play: { artifactId, kind, as }, where as is the " +
+      "facts key that lists the play, newest artifact per kind and as; copy those ids instead of comparing facts lists.",
     story_facts_collect: "Store this run's data-tool results as a facts artifact. Returns fact ids with their tool names.",
     story_draft_lines:
-      "Draft the story's lines from chosen plays and facts (one writer call). Lines are drafts until checked." +
+      "Draft the story's lines from chosen plays and facts (one writer call, a second if its reply cannot be used). Lines are drafts until checked." +
       (guideSkills.length
         ? ` The writer is also given the writing rules of the index's skill (${guideSkills.join(", ")}), so brief is only the story's angle: do not copy rules into it.`
         : ""),
-    story_check_lines: `Check lines against the plays and facts they cite. Returns verdicts and a lines-checked artifact of the lines that passed. ${MAX_CHECK_ROUNDS} checks per run.`,
-    speech_synthesize: "Speak checked lines. One voice artifact per line.",
+    story_check_lines: `Check lines against the plays and facts they cite. A line's text is only the words spoken: ids go in cites, not in text. Returns verdicts and a lines-checked artifact of the lines that passed. ${MAX_CHECK_ROUNDS} checks per run.`,
+    speech_synthesize:
+      "Speak checked lines. One voice artifact per line. Lines the speech service failed on are listed in failed; " +
+      "the others keep their voices, so retry only the failed lineIds.",
     story_timeline_build:
       "Validate a story timeline and store it as a timeline artifact. When speech is configured, every segment with a lineId " +
-      "needs that line's voiceArtifactId (voice_missing), unless speech_synthesize failed for the line in this run.",
+      "needs that line's voiceArtifactId (voice_missing), unless speech_synthesize failed for the line in this run. " +
+      "A voice must speak its segment's line (voice_not_line); left out, the line's voice from this run is filled in. " +
+      "Each play is one clip (clip_repeats).",
     story_render: "Render a timeline artifact to a video artifact.",
   };
 }
@@ -517,7 +597,7 @@ interface Approved {
   decl: JobKindDecl;
 }
 
-type StepResult = { result: Record<string, unknown>; artifactIds: string[]; jobId?: string; checker?: string; output?: unknown };
+type StepResult = { result: Record<string, unknown>; artifactIds: string[]; jobId?: string; after?: string[]; checker?: string; output?: unknown };
 
 export async function createMediaTools(ctx: MediaToolsContext): Promise<{
   tools: Record<MediaToolName, HostToolDef>;
@@ -578,6 +658,11 @@ export async function createMediaTools(ctx: MediaToolsContext): Promise<{
    * speech service (speech_failed): the lines story_timeline_build lets go without a voice.
    */
   const speechFailed = new Set<string>();
+  /**
+   * voiceArtifactId -> sha256 of the text it speaks, for every voice speech_synthesize made in this run (also a
+   * fact on the artifact). A voice fits a line by its text, not its lineId: a new check renumbers the lines.
+   */
+  const voiceTexts = new Map<string, string>();
 
   const openedShas = () => [...new Set([...sources.values()].map((s) => s.artifact.sha256))];
 
@@ -650,6 +735,25 @@ export async function createMediaTools(ctx: MediaToolsContext): Promise<{
     return { artifact, index: parseIndex(await readJsonArtifact(artifact, "bad_index"), shas) };
   }
 
+  /**
+   * For each event id, the shared artifacts of the source whose facts list it: every facts key whose value is a list
+   * of strings holding the id gives `{ artifactId, kind, as: <that key> }`, the newest artifact only per (kind, as).
+   */
+  async function preparedByEvent(sha: string): Promise<Map<string, { artifactId: string; kind: ArtifactKind; as: string }[]>> {
+    const out = new Map<string, { artifactId: string; kind: ArtifactKind; as: string }[]>();
+    for (const s of await store.forSource(sha)) { // newest first
+      for (const [as, ids] of Object.entries(s.facts ?? {})) {
+        if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) continue;
+        for (const id of new Set(ids as string[])) {
+          const list = out.get(id) ?? [];
+          if (!list.some((p) => p.kind === s.kind && p.as === as)) list.push({ artifactId: s.id, kind: s.kind, as });
+          out.set(id, list);
+        }
+      }
+    }
+    return out;
+  }
+
   async function loadFacts(id: unknown): Promise<Fact[]> {
     if (id === undefined) return [];
     return parseFacts(await readJsonArtifact(await need(id, "facts"), "bad_facts"));
@@ -693,6 +797,8 @@ export async function createMediaTools(ctx: MediaToolsContext): Promise<{
       facts: facts(rec.facts),
       ...(rec.rightsCheck ? { rightsCheck: rec.rightsCheck } : {}),
       ...(rec.rights ? { rights: rec.rights } : {}),
+      ...(rec.after ? { after: rec.after } : {}),
+      ...(rec.waitingFor ? { waitingFor: rec.waitingFor } : {}),
     };
     if (truncated) view.truncated = true;
     return view;
@@ -711,9 +817,10 @@ export async function createMediaTools(ctx: MediaToolsContext): Promise<{
       if (kind === "source" && !decl.readsSource) refuse("invalid_input", "Only a job kind that reads the source may take a source artifact.");
       if (!Object.hasOwn(input, key)) continue;
       const v = input[key];
-      const ids = typeof v === "string" ? [v] : Array.isArray(v) && v.every((s) => typeof s === "string") ? (v as string[]) : undefined;
-      if (!ids) refuse("invalid_input", `"${key}" must hold ${kind} artifact id(s).`);
-      for (const id of ids) {
+      // A placeholder ({ fromJob }) is checked when its job is done, as the id it stands for.
+      const ids = (Array.isArray(v) ? v : [v]).filter((x) => placeholderJob(x) === undefined);
+      if (!ids.every((x) => typeof x === "string")) refuse("invalid_input", `"${key}" must hold ${kind} artifact id(s).`);
+      for (const id of ids as string[]) {
         const a = await need(id, kind as ArtifactKind, sourceSha);
         // One source per job: its clearance (authorize) is for sourceArtifactId's bytes only.
         if (kind === "source" && (sourceSha === undefined || a.sha256 !== sourceSha)) {
@@ -723,6 +830,45 @@ export async function createMediaTools(ctx: MediaToolsContext): Promise<{
       }
     }
     return out;
+  }
+
+  /** The start request for a job, after every check a direct media_job_start makes (artifact ids, source, rights). */
+  async function requestFor(approved: Approved, input: Record<string, unknown>, sourceArtifactId: unknown): Promise<Parameters<JobRunner["start"]>[0]> {
+    const { bundle, decl } = approved;
+    const source = sourceArtifactId === undefined ? undefined : await needSource(sourceArtifactId);
+    const artifacts = await artifactInputs(decl, input, source?.artifact.sha256);
+    if (decl.readsSource && !source) refuse("source_required", "This job kind reads the source: give sourceArtifactId.");
+    const rights = decl.readsSource && source ? authorize(source.artifact.sha256).rights : undefined;
+    return {
+      decl,
+      skillDir: bundle.skillDir,
+      bundleSha256: bundle.bundleSha256,
+      input,
+      ...(decl.readsSource && source
+        ? { source: { path: source.artifact.path, sha256: source.artifact.sha256, ...(rights ? { rights } : {}) } }
+        : {}),
+      artifacts,
+    };
+  }
+
+  function prepBudget(): void {
+    const maxJobs = config.maxJobsPerRun ?? DEFAULT_MAX_JOBS_PER_RUN;
+    if (prepStarted >= maxJobs) refuse("job_budget", `This run already started its ${maxJobs} prep jobs.`);
+  }
+
+  /** Starts a job now, on the prep runner for a prep kind, else on this run's. */
+  async function startNow(approved: Approved, input: Record<string, unknown>, sourceArtifactId: unknown, after?: string[]): Promise<StepResult> {
+    const req = await requestFor(approved, input, sourceArtifactId);
+    const extra = after ? { after } : {};
+    if (approved.decl.prep) {
+      prepBudget();
+      const rec = await prep.start(req, prepSink);
+      prepStarted++;
+      return { result: { jobId: rec.jobId, state: rec.state, prep: true, ...extra }, artifactIds: [], jobId: rec.jobId, ...extra };
+    }
+    const rec = await runner.start(req);
+    jobs.set(rec.jobId, approved);
+    return { result: { jobId: rec.jobId, state: rec.state, ...extra }, artifactIds: [], jobId: rec.jobId, ...extra };
   }
 
   /** A job of this run, or a prep job on this engine (any run's). */
@@ -883,33 +1029,85 @@ export async function createMediaTools(ctx: MediaToolsContext): Promise<{
       const approved = kinds.get(`${skill}/${kind}`);
       if (!approved) refuse("unknown_kind", `No approved job kind ${skill}/${kind}.`);
       if (!isPlainObject(a.input)) refuse("invalid_input", "input must be an object.");
-      const { bundle, decl } = approved;
+      const input = a.input;
+      const { decl } = approved;
       // A renderer draws captions: it runs only through story_render, on a timeline the engine resolved.
       if (decl.produces.includes("video")) refuse("renderer_only", `${skill}/${kind} is a renderer; run it with story_render.`);
+      const after = a.after === undefined ? [] : strList(a, "after", MAX_AFTER);
+      const uses: { jobId: string; kind: ArtifactKind; key: string }[] = [];
+      withPlaceholders(decl, input, (jobId, k, key) => {
+        uses.push({ jobId, kind: k, key });
+        return jobId;
+      });
+      const deps = [...new Set([...after, ...uses.map((u) => u.jobId)])];
+      if (deps.length === 0) return startNow(approved, input, a.sourceArtifactId);
+      if (deps.length > MAX_AFTER) refuse("invalid_input", `A job may run after at most ${MAX_AFTER} jobs.`);
+
+      // Every check that does not need the parents' artifacts runs now, so a mistake is refused here, not later.
       const source = a.sourceArtifactId === undefined ? undefined : await needSource(a.sourceArtifactId);
-      const artifacts = await artifactInputs(decl, a.input, source?.artifact.sha256);
-      if (decl.readsSource && !source) refuse("source_required", "This job kind reads the source: give sourceArtifactId.");
-      const rights = decl.readsSource && source ? authorize(source.artifact.sha256).rights : undefined;
-      const req = {
-        decl,
-        skillDir: bundle.skillDir,
-        bundleSha256: bundle.bundleSha256,
-        input: a.input,
-        ...(decl.readsSource && source
-          ? { source: { path: source.artifact.path, sha256: source.artifact.sha256, ...(rights ? { rights } : {}) } }
-          : {}),
-        artifacts,
-      };
-      if (decl.prep) {
-        const maxJobs = config.maxJobsPerRun ?? DEFAULT_MAX_JOBS_PER_RUN;
-        if (prepStarted >= maxJobs) refuse("job_budget", `This run already started its ${maxJobs} prep jobs.`);
-        const rec = await prep.start(req, prepSink);
-        prepStarted++;
-        return { result: { jobId: rec.jobId, state: rec.state, prep: true }, artifactIds: [], jobId: rec.jobId };
+      const sourceSha = source?.artifact.sha256;
+      const parents = new Map<string, JobRecord>();
+      for (const id of deps) {
+        if (!jobs.has(id) && !prep.has(id)) {
+          refuse("dependency_unknown", `No job ${id.slice(0, 40)} in this run, and no prep job by that id: a job can only run after one already started.`);
+        }
+        if (!jobs.has(id) && (await fs.realpath(prep.workspaceDir).catch(() => prep.workspaceDir)) !== workspace) {
+          refuse("dependency_workspace", `Job ${id} runs in another media workspace.`);
+        }
+        const rec = await runnerOf(id).status(id);
+        if (rec.state === "failed" || rec.state === "canceled") refuse("dependency_failed", `Job ${id} ${rec.state}; this job would never run.`);
+        if (sourceSha !== undefined && rec.sourceSha256 !== undefined && rec.sourceSha256 !== sourceSha) {
+          refuse("dependency_source", `Job ${id} reads another source than sourceArtifactId.`);
+        }
+        parents.set(id, rec);
       }
-      const rec = await runner.start(req);
-      jobs.set(rec.jobId, approved);
-      return { result: { jobId: rec.jobId, state: rec.state }, artifactIds: [], jobId: rec.jobId };
+      for (const u of uses) {
+        const p = parents.get(u.jobId)!;
+        const made = kinds.get(`${p.skill}/${p.kind}`)?.decl.produces ?? [];
+        if (!made.includes(u.kind)) {
+          refuse("dependency_kind", `"${u.key}" takes a ${u.kind} artifact, and job ${u.jobId} (${p.skill}/${p.kind}) makes ${made.join(", ") || "none"}.`);
+        }
+      }
+      const problem = inputErrors(decl.inputSchema, withPlaceholders(decl, input, () => "art_0000000000000000"));
+      if (problem) refuse("invalid_input", `Input does not match the job's inputSchema: ${problem}.`);
+      await artifactInputs(decl, input, sourceSha);
+      if (decl.readsSource && !source) refuse("source_required", "This job kind reads the source: give sourceArtifactId.");
+      if (decl.readsSource && sourceSha !== undefined) authorize(sourceSha);
+
+      /** The input with each placeholder replaced by the one artifact of its kind its job made. */
+      const resolved = (done: Map<string, JobRecord>) =>
+        withPlaceholders(decl, input, (jobId, k, key) => {
+          const made = done.get(jobId)!.artifacts.filter((x) => x.kind === k);
+          if (made.length !== 1) refuse("dependency_output", `Job ${jobId} made ${made.length} ${k} artifacts; "${key}" needs exactly one.`);
+          return made[0].id;
+        });
+      if ([...parents.values()].every((p) => p.state === "succeeded")) {
+        return startNow(approved, resolved(parents), a.sourceArtifactId, deps);
+      }
+      const queued = {
+        skill,
+        kind,
+        ...(decl.readsSource && sourceSha !== undefined ? { sourceSha256: sourceSha } : {}),
+        after: deps,
+        parentEnded: (id: string) => (jobs.has(id) ? runner.ended(id).then(() => runner.status(id)) : prep.ended(id)),
+        // When the parents are done, the job is checked exactly as one started directly with these ids.
+        prepare: (done: Map<string, JobRecord>) => requestFor(approved, resolved(done), a.sourceArtifactId),
+      };
+      let rec: JobRecord;
+      if (decl.prep) {
+        prepBudget();
+        rec = await prep.startAfter(queued, prepSink);
+        prepStarted++;
+      } else {
+        rec = runner.startAfter(queued);
+        jobs.set(rec.jobId, approved);
+      }
+      return {
+        result: { jobId: rec.jobId, state: rec.state, ...(decl.prep ? { prep: true } : {}), after: deps, waitingFor: rec.waitingFor ?? [] },
+        artifactIds: [],
+        jobId: rec.jobId,
+        after: deps,
+      };
     },
 
     async media_job_status(a) {
@@ -931,7 +1129,7 @@ export async function createMediaTools(ctx: MediaToolsContext): Promise<{
     async media_find_events(a) {
       const { index } = await loadIndex(a.indexArtifactId);
       const people = a.people === undefined ? undefined : strList(a, "people", 10);
-      const rows = findEvents(index, {
+      const q = {
         text: optStr(a, "text"),
         people,
         period: optInt(a, "period", 1, 100),
@@ -939,11 +1137,17 @@ export async function createMediaTools(ctx: MediaToolsContext): Promise<{
         clockMaxSec: optClockSec(a, "clockMaxSec"),
         type: optStr(a, "type", 100),
         limit: optInt(a, "limit", 1, 1000),
-      }).map((e) => ({
+      };
+      const prepared = await preparedByEvent(index.sourceSha256);
+      const rows = findEvents(index, q).map((e) => ({
         eventId: e.eventId, period: e.period, clock: clock(e.clockSec), label: e.label, people: e.people,
         type: e.type, videoSec: e.videoSec, startSec: e.startSec, endSec: e.endSec,
+        ...(prepared.has(e.eventId) ? { prepared: prepared.get(e.eventId) } : {}),
       }));
-      return { result: { events: rows }, artifactIds: [] };
+      const total = matchEvents(index, q).length;
+      // An empty search names the types a play can have, so the next one need not guess.
+      if (rows.length === 0) return { result: { events: rows, total, types: [...new Set(index.events.map((e) => e.type))].sort() }, artifactIds: [] };
+      return { result: { events: rows, total }, artifactIds: [] };
     },
 
     async story_facts_collect() {
@@ -1016,29 +1220,74 @@ export async function createMediaTools(ctx: MediaToolsContext): Promise<{
       const chosen = lineIds.map((id) => lines.get(id) ?? refuse("unknown_line", `${id.slice(0, 60)} is not a line that passed the check.`));
       if (!ctx.inference?.speech) refuse("no_speech", "No speech route is configured (inference.speech).");
       const voices: { lineId: string; voiceArtifactId: string; durationMs: number }[] = [];
+      const failed: { lineId: string; error_code: string; code?: string }[] = [];
+      let lastFailure: Refusal | undefined;
       const inference = ctx.inference;
-      const keys = chosen.map((line) => `${a.linesArtifactId}/${line.lineId}`);
-      try {
-        for (const line of chosen) {
-          const said = await routed("speech_failed", (onReceipt) =>
+      for (const line of chosen) {
+        const key = `${a.linesArtifactId}/${line.lineId}`;
+        // Two lines failed in this call: the service is down, not one line. The rest are not tried, so the call
+        // does not wait out the speech timeout once per line.
+        if (failed.length >= 2) {
+          speechFailed.add(key);
+          failed.push({ lineId: line.lineId, error_code: "speech_failed", code: "not_tried" });
+          continue;
+        }
+        let said: Awaited<ReturnType<typeof synthesizeSpeech>>;
+        try {
+          said = await routed("speech_failed", (onReceipt) =>
             synthesizeSpeech({ text: line.text, config: inference, ...(voice ? { voice } : {}), abortSignal, onReceipt, env }),
           );
-          const file = `${await storyFile("voice")}.wav`;
-          await fs.writeFile(file, said.audio, { mode: 0o600 });
-          const artifact = await mint({ kind: "voice", path: file });
-          voices.push({ lineId: line.lineId, voiceArtifactId: artifact.id, durationMs: said.durationMs });
+        } catch (err) {
+          // A line the speech service failed on: the lines spoken before it keep their voices.
+          if (!(err instanceof Refusal && err.code === "speech_failed")) throw err;
+          speechFailed.add(key);
+          failed.push({ lineId: line.lineId, error_code: err.code, ...(err.routeCode ? { code: err.routeCode } : {}) });
+          lastFailure = err;
+          continue;
         }
-      } catch (err) {
-        // A failed call returns no voice id for any of its lines, also those spoken before the failing one.
-        if (err instanceof Refusal && err.code === "speech_failed") for (const key of keys) speechFailed.add(key);
-        throw err;
+        const file = `${await storyFile("voice")}.wav`;
+        await fs.writeFile(file, said.audio, { mode: 0o600 });
+        const textSha256 = textHash(line.text);
+        const artifact = await mint({ kind: "voice", path: file, facts: { textSha256 } });
+        voiceTexts.set(artifact.id, textSha256);
+        speechFailed.delete(key);
+        voices.push({ lineId: line.lineId, voiceArtifactId: artifact.id, durationMs: said.durationMs });
       }
-      for (const key of keys) speechFailed.delete(key);
-      return { result: { voices }, artifactIds: voices.map((v) => v.voiceArtifactId) };
+      // No line spoken: the call failed as a whole, as before.
+      if (voices.length === 0 && lastFailure) throw lastFailure;
+      return { result: { voices, ...(failed.length > 0 ? { failed } : {}) }, artifactIds: voices.map((v) => v.voiceArtifactId) };
     },
 
     async story_timeline_build(a) {
       const { resolved } = await resolveForStory(a.timeline);
+      // One clip per play: the same play twice is a mistake, not a replay.
+      const clipAt = new Map<string, number>();
+      resolved.segments.forEach((s, i) => {
+        if (s.kind !== "clip" || s.eventId === undefined) return;
+        const first = clipAt.get(s.eventId);
+        if (first !== undefined) refuse("clip_repeats", `Segments ${first} and ${i} are both clips of ${s.eventId}; show each play once.`);
+        clipAt.set(s.eventId, i);
+      });
+      // A captioned segment's voice says that line's exact text. Without one, the latest voice made in this run
+      // for that text is filled in.
+      resolved.segments.forEach((s, i) => {
+        const caption = resolved.captions[i];
+        if (s.lineId === undefined || caption === null) return;
+        const want = textHash(caption);
+        let right: string | undefined;
+        for (const [id, sha] of voiceTexts) if (sha === want) right = id;
+        if (s.voiceArtifactId === undefined) {
+          if (right !== undefined) s.voiceArtifactId = right;
+        } else if (voiceTexts.get(s.voiceArtifactId) !== want) {
+          refuse(
+            "voice_not_line",
+            `Segment ${i} (${s.lineId}): voice ${s.voiceArtifactId} speaks another line's text. ` +
+              (right !== undefined
+                ? `${s.lineId}'s voice is ${right}: use it.`
+                : `No voice for ${s.lineId}'s text was made in this run: call speech_synthesize for it.`),
+          );
+        }
+      });
       // A voiced story has a voice: with speech configured, every captioned segment carries its line's voice,
       // unless speaking that line failed in this run.
       if (ctx.inference?.speech) {
@@ -1148,6 +1397,7 @@ export async function createMediaTools(ctx: MediaToolsContext): Promise<{
             tool: name,
             artifactIds: out.artifactIds,
             ...(out.jobId ? { jobId: out.jobId } : {}),
+            ...(out.after ? { after: out.after } : {}),
             ...(out.checker ? { checker: out.checker } : {}),
             ...(out.output !== undefined ? { output: out.output } : {}),
             input: stepInput(name, input ?? {}),

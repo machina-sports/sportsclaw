@@ -440,16 +440,23 @@ const MEDIA_TOOLS: ReadonlySet<string> = new Set(MEDIA_TOOL_NAMES);
 /**
  * A media story tool returns a refusal as `{ error_code, message }` instead of throwing, so the SDK reports
  * the call as a success; it is a failed call all the same (tool metrics, tool results).
+ * Returns "<error_code>: <message>" (message cut to MEDIA_REFUSAL_MESSAGE_CHARS) for a refusal, else undefined.
  */
-function mediaRefused(toolName: string, output: unknown): boolean {
-  if (!MEDIA_TOOLS.has(toolName) || typeof output !== "string") return false;
+function mediaRefusal(toolName: string, output: unknown): string | undefined {
+  if (!MEDIA_TOOLS.has(toolName) || typeof output !== "string") return undefined;
   try {
     const value: unknown = JSON.parse(output);
-    return !!value && typeof value === "object" && typeof (value as { error_code?: unknown }).error_code === "string";
+    if (!value || typeof value !== "object") return undefined;
+    const { error_code: code, message } = value as { error_code?: unknown; message?: unknown };
+    if (typeof code !== "string") return undefined;
+    return typeof message === "string" ? `${code}: ${message.slice(0, MEDIA_REFUSAL_MESSAGE_CHARS)}` : code;
   } catch {
-    return false;
+    return undefined;
   }
 }
+
+/** How much of a media refusal's message its tool_finish event carries, so a host can show why. */
+const MEDIA_REFUSAL_MESSAGE_CHARS = 300;
 
 /** A number, or a capitalised name after the first word: the reply states a fact. */
 function carriesData(text: string): boolean {
@@ -5051,9 +5058,13 @@ export class sportsclawEngine {
    * @param options     Optional run options (userId for memory isolation)
    * @returns The final assistant text.
    */
-  /** Sampling pins to spread into every generateText call (empty when unset). */
-  private samplingOptions(): { temperature?: number; seed?: number } {
-    return samplingCallOptions(this.config.sampling ?? {});
+  /**
+   * Sampling pins to spread into every generateText call (empty when unset), and the brain
+   * role's maxRetries when it sets one. A call that sets its own maxRetries after the spread keeps it.
+   */
+  private samplingOptions(): { temperature?: number; seed?: number; maxRetries?: number } {
+    const maxRetries = this.config.inference?.roles?.brain?.maxRetries;
+    return { ...samplingCallOptions(this.config.sampling ?? {}), ...(maxRetries !== undefined ? { maxRetries } : {}) };
   }
 
   /**
@@ -6274,8 +6285,9 @@ export class sportsclawEngine {
           ...(providerOpts ? { providerOptions: providerOpts } : {}),
           experimental_onToolCallFinish: (event) => {
             const { toolCall, durationMs } = event;
-            const success = event.success && webToolOutcome(toolCall.toolName, event.output) !== "failed" &&
-              !(this._runMediaTools && mediaRefused(toolCall.toolName, event.output));
+            const refusal = this._runMediaTools ? mediaRefusal(toolCall.toolName, event.output) : undefined;
+            const success = event.success && refusal === undefined &&
+              webToolOutcome(toolCall.toolName, event.output) !== "failed";
             const skillName = this.registry.getSkillName(toolCall.toolName);
             emitProgress?.({
               type: "tool_finish",
@@ -6285,6 +6297,7 @@ export class sportsclawEngine {
               success,
               skillName,
               ...toolFinishDetails(event),
+              ...(refusal !== undefined ? { error: refusal } : {}),
             });
             // Track tool call analytics
             if (!toolCall.toolName.startsWith("update_") && !toolCall.toolName.startsWith("get_agent")) {
@@ -6447,9 +6460,10 @@ export class sportsclawEngine {
     // Tool-finish tracking shared by the main loop and the correction's public reads.
     const trackToolFinish = (event: ToolFinishEvent) => {
       const { toolCall, durationMs } = event;
+      const refusal = this._runMediaTools ? mediaRefusal(toolCall.toolName, event.output) : undefined;
       // A web tool reports a failed or refused call in its result, not by throwing.
       const web = webToolOutcome(toolCall.toolName, event.output);
-      const success = event.success && web !== "failed" && !(this._runMediaTools && mediaRefused(toolCall.toolName, event.output));
+      const success = event.success && refusal === undefined && web !== "failed";
       if (this._runMediaTools) this._runToolResults.push({
         toolName: toolCall.toolName,
         toolCallId: toolCall.toolCallId,
@@ -6466,6 +6480,7 @@ export class sportsclawEngine {
         success,
         skillName,
         ...toolFinishDetails(event),
+        ...(refusal !== undefined ? { error: refusal } : {}),
       });
 
       // Analytics: record tool call metrics (skip internal tools)

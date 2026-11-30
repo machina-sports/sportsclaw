@@ -76,10 +76,10 @@ Skills are found as for portable skills (`SPORTSCLAW_SKILL_GUIDES_DIR`).
 | Tool | Input | Requires | Returns |
 |---|---|---|---|
 | `media_source_open` | `{ path }` (anything else: `unknown_field`) | a file inside `workspaceDir` | `sourceArtifactId`, `sha256`, `durationSec` (null if it cannot be probed), and `shared`: artifacts already prepared for this source |
-| `media_job_start` | `{ skill, kind, input, sourceArtifactId? }` | an approved kind that is not a renderer (`renderer_only`); artifact ids in `input` (see `x-artifact-kind`) | `jobId` (and `prep: true` for a [prep job](#prep-jobs)) |
-| `media_job_status` | `{ jobId, waitSec? }` | a job of this run, or a prep job of any run on this engine; `waitSec` is capped at 60 | state, artifact ids and facts when done |
+| `media_job_start` | `{ skill, kind, input, sourceArtifactId?, after? }` | an approved kind that is not a renderer (`renderer_only`); artifact ids in `input` (see `x-artifact-kind`), or `{ "fromJob": "<jobId>" }` placeholders (see [Chaining jobs](#chaining-jobs)) | `jobId`, `state` (`queued` for a job that waits on others, with `after` and `waitingFor`), and `prep: true` for a [prep job](#prep-jobs) |
+| `media_job_status` | `{ jobId, waitSec? }` | a job of this run, or a prep job of any run on this engine; `waitSec` is capped at 60 | state (a queued job: `after` and `waitingFor`), artifact ids and facts when done |
 | `media_job_cancel` | `{ jobId }` | as `media_job_status` | state |
-| `media_find_events` | `{ indexArtifactId, text?, people?, period?, clockMinSec?, clockMaxSec?, type?, limit? }` | `event-index` | rows: `eventId`, `period`, `clock`, `label`, `people`, `type`, and where the play is in the video: `videoSec` and its clip window `startSec`–`endSec` |
+| `media_find_events` | `{ indexArtifactId, text?, people?, period?, clockMinSec?, clockMaxSec?, type?, limit? }` | `event-index` | rows: `eventId`, `period`, `clock`, `label`, `people`, `type`, where the play is in the video: `videoSec` and its clip window `startSec`–`endSec`, and `prepared` when shared artifacts cover the play (see **Prepared once** below) |
 | `story_facts_collect` | `{}` | — | `facts` artifact id, fact ids with tool names |
 | `story_draft_lines` | `{ indexArtifactId, eventIds, factsArtifactId?, brief, maxLines? }` | `event-index`, `facts`, a writer role | draft lines (not an artifact), and `writingGuide`: the skill whose [writing guide](#the-writing-guide) the writer was given, when there is one |
 | `story_check_lines` | `{ indexArtifactId, factsArtifactId?, lines }` | `event-index`; `facts` is optional (without it a line can cite only events) | verdicts, a `lines-checked` artifact of the lines that passed, `rewritesLeft`, and `checker`: the checker that ran (`<skill>/check-lines` or `built-in`) |
@@ -95,7 +95,9 @@ A refused call returns `{ "error_code", "message" }` as its tool result, for exa
 `artifact_wrong_kind`, `artifact_wrong_run`, `artifact_changed`, `unknown_kind`,
 `unknown_line`, `bad_index`, `rewrite_limit`, `rights_required`, `source_outside`,
 `artifact_not_minted`, `renderer_only`, `clip_not_event`, `unknown_event`, `prep_busy`,
-`writing_guide_ambiguous`, `caption_not_event`, `voice_missing`.
+`writing_guide_ambiguous`, `caption_not_event`, `voice_missing`, and for a chained job
+`dependency_unknown`, `dependency_failed`, `dependency_kind`, `dependency_source`,
+`dependency_workspace`, `dependency_output`.
 
 What the model sees of an error is bounded:
 
@@ -153,17 +155,26 @@ Rules the engine enforces:
 - **Event index.** `media_find_events` reads a job-made `event-index` artifact and refuses
   (`bad_index`) one that is not exactly `{ version: 1, sourceSha256, events, skipped }` for
   the source, with each event exactly `{ eventId, actionId, period, clockSec, label, type,
-  people, videoSec, startSec, endSec }`.
+  people, videoSec, startSec, endSec }` and optionally `numbers`: a list of at most 8 finite
+  numbers (see [Line checks](#line-checks)).
 - **Prepared once.** Artifacts a job marks `shared` (and every artifact of a
   [prep job](#prep-jobs)) are registered for the source's sha256. A later run that opens the
   same file sees them in `shared` and can use them. Under `rightsCheck: "require"`, a shared
   `video` or `subject-tracks` artifact from an earlier run is used only if this run has a
   clearance for its source (`rights_required` otherwise).
+  `media_find_events` says which of them cover each play: a row's `prepared` lists
+  `{ artifactId, kind, as }` for every shared artifact of the index's source whose `facts`
+  hold a list of strings with the row's `eventId`, `as` being that facts key (for example
+  `eventIds` or `ballEventIds`). Only the newest artifact per (`kind`, `as`) is listed, so
+  preparing plays again replaces the older artifacts in the rows. Artifacts without facts
+  list nothing, and a row no artifact covers has no `prepared`. The agent copies the ids from
+  the rows it chose instead of comparing facts lists from `shared`.
 
 Every call is recorded on the run trace as `mediaSteps`
 (`{ tool, artifactIds, jobId?, input }`, in call order; `input` is the call's arguments with
 every string cut to 200 characters; `story_check_lines` steps also name the `checker` that
-ran), next to `numberGrounding`, so a run shows the agent ran
+ran, and a `media_job_start` step has `after` when its job runs after others, see
+[Chaining jobs](#chaining-jobs)), next to `numberGrounding`, so a run shows the agent ran
 each step and which ids each step took. A `story_draft_lines` step shows what the writer was
 told and what it wrote: its `input.brief` is kept whole (the tool takes up to 2000 characters),
 and it has an `output`, `{ lines, writingGuide? }`: the lines the writer returned (each text
@@ -185,8 +196,13 @@ ok:
 - each cite names an event in the index or a fact; a line has at least one cite;
 - every number in the line appears in the evidence it cites.
 
-An event's evidence is its clock as the writer is shown it (`period 4 0:15`), its label and
-its people, so "with 15 seconds left" can be backed by the play it cites.
+An event's evidence is its clock as the writer is shown it (`period 4 0:15`), its label, its
+people and its `numbers`, so "with 15 seconds left" can be backed by the play it cites.
+`numbers` is what the skill's index job worked out that the label does not spell: for a label
+that ends with the score, `"(HOME 32, AWAY 21)"`, the job writes `"numbers": [11]` so a line
+citing that play may say the lead is eleven. The engine reads no score out of a label; it only
+checks the field at intake (a list of at most 8 finite numbers, else `bad_index`). The writer is
+not shown `numbers`.
 
 The engine's number check is the same as the answer number check, with its limits: it skips
 one-digit numbers, ordinals ("4th"), tokens such as "Q4", and the number words one to nine.
@@ -303,8 +319,9 @@ job must validate what it relies on. `x-artifact-kind` is the engine's own annot
   `errorCode` and `error` are there only when the job did not succeed (`"canceled"` for a
   cancel). Job state otherwise lives in the engine's memory, so a poller outside the engine
   (a studio waiting on a prep job) reads this file to learn a job died without waiting out its
-  own time limit. No file means the job is still running (or the engine stopped before it
-  ended).
+  own time limit. No file means the job is still running or queued (or the engine stopped
+  before it ended). A [queued](#chaining-jobs) job that never starts gets the file too, with
+  `errorCode` `dependency_failed` (or the code it was refused with when its parents were done).
 - **`x-artifact-kind`.** In `inputSchema`, a property with `"x-artifact-kind": "<kind>"`
   holds an artifact id (type `string`) or a list of ids (type `array`). Before the job
   starts, each id must exist, be of that kind, come from this run (or be shared for the
@@ -372,6 +389,74 @@ them and empties the list.
 A long-lived host (the studio) calls `await engine.closeMedia()` on shutdown: it cancels
 running prep jobs and closes their role proxy. Without it, prep jobs run until they finish or
 hit their time limit. A prep job started after `closeMedia()` starts the runner again.
+
+### Chaining jobs
+
+Prep work is a chain: index the game, track people on the chosen plays, name them, follow one.
+Each job's input needs an artifact id the job before it has not made yet. Instead of waiting for
+each job and starting the next, the agent starts the whole chain at once:
+
+```jsonc
+// 1. index the game (prep)
+{ "skill": "s", "kind": "index", "input": {}, "sourceArtifactId": "art_src" }               // -> job_a, running
+// 2. track people on the chosen plays, on the index job_a will make (prep)
+{ "skill": "s", "kind": "track", "sourceArtifactId": "art_src",
+  "input": { "eventIndexArtifactId": { "fromJob": "job_a" }, "eventIds": ["ev_12", "ev_40"] } } // -> job_b, queued
+// 3. name them: the tracks of job_b and the index of job_a
+{ "skill": "s", "kind": "identify", "sourceArtifactId": "art_src",
+  "input": { "tracksArtifactId": { "fromJob": "job_b" }, "eventIndexArtifactId": { "fromJob": "job_a" } } } // -> job_c, queued
+// 4. follow one (not a prep job: it ends with the run)
+{ "skill": "s", "kind": "follow", "sourceArtifactId": "art_src",
+  "input": { "tracksArtifactId": { "fromJob": "job_b" }, "identityArtifactId": { "fromJob": "job_c" },
+             "eventIndexArtifactId": { "fromJob": "job_a" }, "person": "…", "eventIds": ["ev_12"] } } // -> job_d, queued
+```
+
+- **The placeholder.** Wherever the kind's `inputSchema` expects an artifact id (a property with
+  `x-artifact-kind`, as the value or an element of its list), `{ "fromJob": "<jobId>" }` stands for
+  the artifact of that property's kind the job will make. The kind is not written: the schema
+  already fixes it, and a second place to name it would only be one more way to get it wrong.
+  A `{ "fromJob" }` anywhere else is plain input.
+- **`after`** (optional, at most 8 ids together with the placeholders' jobs) names jobs to wait for
+  whose artifacts the input does not use. The jobs a placeholder names are waited for anyway.
+- **Queued.** The job gets its `jobId` at once with state `queued`; `media_job_status` shows
+  `after` and `waitingFor` (the parents not yet succeeded). When every parent has succeeded,
+  each placeholder becomes the one artifact of its kind that parent made, and the job goes
+  through every check a job started directly with those ids goes through: the artifact checks
+  (`x-artifact-kind`, one source per job, sha256), the clearance for its source, `inputSchema`,
+  and the sealed bundle's hash against the approval. Nothing is checked less; it is only
+  checked later. A job whose parents have all succeeded already starts at once, and a mistake
+  is refused in the call.
+- **Refused at start** (nothing is queued):
+  - `dependency_unknown`: no job of this run, and no prep job on this engine, has that id. A job
+    can only name jobs already started, and its own id is made by the call, so a chain cannot
+    loop back on itself: there is no cycle to refuse.
+  - `dependency_failed`: a parent has already failed or been cancelled.
+  - `dependency_kind`: the parent's kind does not produce the kind the property takes.
+  - `dependency_source`: the parent reads another source than `sourceArtifactId`.
+  - `dependency_workspace`: the parent is a prep job of an engine whose workspace is another.
+  - and every refusal a direct start makes that does not need the parents' artifacts
+    (`invalid_input` with each placeholder standing in for an id, `source_required`,
+    `rights_required`, a bad artifact id given directly, `job_budget`, `prep_busy`).
+- **Failed later** (the job's `error` and its `status.json`): `dependency_failed: job <id>
+  failed (<its code>)` (or `canceled`) when a parent ends without succeeding, a timed-out parent
+  included; `dependency_output` when a parent made no artifact, or several, of the kind a
+  placeholder needs; otherwise the code the start was refused with (`bundle_changed`,
+  `artifact_changed`, …). Dependents of a failed job fail in turn.
+- **Budgets.** A queued job counts against `maxJobsPerRun` (prep jobs: the run's prep budget)
+  when it is queued. A queued prep job holds one of the engine's 4 prep places from the start,
+  so it never waits for a place once its parents are done.
+- **Where it lives.** A queued prep job lives on the engine with the prep jobs, so it outlives
+  the run that queued it, and any later run on the engine reads or cancels it by `jobId`. A
+  queued job that is not a prep job is this run's, and is cancelled when the run ends. A
+  parent cancelled with its run fails its dependents.
+- **Process exit.** Queued jobs are in the engine's memory, as running jobs are. `closeMedia()`
+  cancels them (`status.json`: `canceled`). If the process exits without it, a queued job never
+  starts and is never started twice (nothing restarts it), and no `status.json` is written: a
+  poller that finds no file for a job id after the engine is gone must treat the job as lost,
+  exactly as for a running prep job today.
+- **The trace.** The run's `mediaSteps` (and the manifest's `media_steps`) record, on each
+  `media_job_start`, `after`: the jobs it runs after, placeholders' included. Its `input` keeps the
+  placeholders as written.
 
 ### Role proxy
 
