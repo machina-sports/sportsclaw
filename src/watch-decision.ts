@@ -17,6 +17,8 @@
  * Off unless the operator sets SPORTSCLAW_WATCH_JEV_ENABLED=true and
  * SPORTSCLAW_WATCH_JEV_DATA_POLICY=cloud_allowed and no native-only route is
  * configured. Every refusal is final: there is no generative fallback.
+ * SPORTSCLAW_WATCH_DECISION_PROVIDER=gemini asks Google's Gemini Decisions
+ * (gemini-decision-1) instead of Jev, behind the same gates and policy.
  */
 
 import {
@@ -27,14 +29,18 @@ import {
   type DecisionResult,
   type DecisionTransport,
 } from "./decision-client.js";
+import { GeminiDecisionClient } from "./gemini-decision-client.js";
 import { decide } from "./inference/decide.js";
 import type { InferenceContext } from "./inference/receipt.js";
 
 export const WATCH_DECISION_CONTRACT = "watch-decision-v1";
 /** Pinned for this consumer only; the generic client default is unchanged. */
 export const WATCH_DECISION_MODEL = "jev-1.14.0";
+export const WATCH_GEMINI_DECISION_MODEL = "gemini-decision-1";
 export const WATCH_JEV_ENABLED_ENV = "SPORTSCLAW_WATCH_JEV_ENABLED";
 export const WATCH_JEV_DATA_POLICY_ENV = "SPORTSCLAW_WATCH_JEV_DATA_POLICY";
+/** "jev" (default) or "gemini". The JEV-named enable and consent gates apply to both. */
+export const WATCH_DECISION_PROVIDER_ENV = "SPORTSCLAW_WATCH_DECISION_PROVIDER";
 
 export const WATCH_DECISION_LIMITS = {
   maxTextChars: 4_000,
@@ -296,6 +302,9 @@ export async function runWatchDecision(body: unknown, options: WatchDecisionOpti
   ) {
     return watchDecisionFailure("disabled");
   }
+  const provider = env[WATCH_DECISION_PROVIDER_ENV] || "jev";
+  if (provider !== "jev" && provider !== "gemini") return watchDecisionFailure("disabled");
+  const expectedModel = provider === "gemini" ? WATCH_GEMINI_DECISION_MODEL : WATCH_DECISION_MODEL;
   if (options.abortSignal?.aborted) return watchDecisionFailure("aborted");
   const request = parseWatchDecisionRequest(body);
   if (!request) return watchDecisionFailure("invalid_request");
@@ -328,13 +337,14 @@ export async function runWatchDecision(body: unknown, options: WatchDecisionOpti
 
   let result: DecisionResult;
   try {
-    const client = new JevDecisionClient({
-      dataPolicy: "cloud_allowed",
-      model: WATCH_DECISION_MODEL,
+    const clientConfig = {
+      dataPolicy: "cloud_allowed" as const,
+      model: expectedModel,
       timeoutMs: options.timeoutMs,
       transport: options.transport,
       env,
-    });
+    };
+    const client = provider === "gemini" ? new GeminiDecisionClient(clientConfig) : new JevDecisionClient(clientConfig);
     result = await decide(
       { purpose: request.stage === "workload" ? "routing" : "watch_intent", onReceipt: options.onReceipt },
       client,
@@ -347,7 +357,7 @@ export async function runWatchDecision(body: unknown, options: WatchDecisionOpti
   if (!result.ok) return watchDecisionFailure(reasonOf(result.reasonCode));
 
   const answer = result.answers[request.stage];
-  if (result.model !== WATCH_DECISION_MODEL || answer?.type !== "choice") return watchDecisionFailure("invalid_response");
+  if (result.model !== expectedModel || answer?.type !== "choice") return watchDecisionFailure("invalid_response");
   const scored: Scored = { model: result.model, confidence: answer.confidence, margin: marginOf(answer.probabilities) };
   const decided =
     answer.choice !== ABSTAIN &&
