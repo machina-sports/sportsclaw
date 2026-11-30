@@ -9,13 +9,18 @@
  *
  * Only public http(s) addresses: every hop of a redirect is checked against
  * loopback, private, link-local, CGNAT and cloud-metadata ranges, so a page
- * cannot steer a fetch into the deployment's own network.
+ * cannot steer a fetch into the deployment's own network. The connection is
+ * made to the address that was checked: a host name is resolved once, by the
+ * connection itself, and refused there if any of its addresses is not public.
  */
 
+import { lookup as dnsLookup } from "node:dns";
 import { lookup } from "node:dns/promises";
-import { BlockList, isIP } from "node:net";
+import { BlockList, isIP, type LookupFunction } from "node:net";
 
-import { WEB_USER_AGENT, cacheGet, cacheSet, cleanText, decodeEntities } from "./web-search.js";
+import { Agent, fetch as undiciFetch } from "undici";
+
+import { WEB_USER_AGENT, cacheGet, cacheSet, cleanText, decodeEntities, withAbort } from "./web-search.js";
 
 export const WEB_FETCH_TOOL = "web_fetch";
 export const MAX_FETCHES_PER_TURN = 6;
@@ -40,6 +45,8 @@ type Lookup = (host: string) => Promise<Array<{ address: string; family: number 
 
 export interface WebFetchOptions {
   env?: NodeJS.ProcessEnv;
+  /** Cancels the requests when the turn is cancelled. */
+  abortSignal?: AbortSignal;
   offset?: number;
   maxChars?: number;
   fetchImpl?: typeof fetch;
@@ -72,6 +79,40 @@ export function isBlockedAddress(address: string): boolean {
 }
 
 const defaultLookup: Lookup = (host) => lookup(host, { all: true });
+
+/**
+ * The lookup the fetch connection itself uses: it fails unless every address of
+ * the name is public, and the socket then connects to one of exactly those
+ * addresses. Without this, the name is resolved once for the check and again
+ * for the connection, and a host can answer the two differently.
+ */
+export const publicLookup: LookupFunction = (hostname, options, callback) => {
+  dnsLookup(hostname, { ...options, all: true }, (error, found) => {
+    if (error) return callback(error, "", 0);
+    const addresses = found as unknown as Array<{ address: string; family: number }>;
+    if (!addresses.length || addresses.some((a) => isBlockedAddress(a.address))) {
+      return callback(Object.assign(new Error("that address is not public"), { code: "ENOTPUBLIC" }), "", 0);
+    }
+    if (options.all) (callback as unknown as (e: null, a: typeof addresses) => void)(null, addresses);
+    else callback(null, addresses[0].address, addresses[0].family);
+  });
+};
+
+let pinned: Agent | undefined;
+
+/** fetch over connections that only reach public addresses (see publicLookup). */
+const pinnedFetch = ((input: string, init?: RequestInit) => {
+  pinned ??= new Agent({ connect: { lookup: publicLookup } });
+  return undiciFetch(input, { ...(init as object), dispatcher: pinned });
+}) as unknown as typeof fetch;
+
+/**
+ * Behind an HTTP(S) proxy the proxy resolves names and makes the connection,
+ * so there is no address here to pin; the URL checks still apply.
+ */
+function proxied(env: NodeJS.ProcessEnv): boolean {
+  return ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"].some((name) => env[name]?.trim());
+}
 
 async function assertPublic(url: URL, lookupImpl: Lookup): Promise<void> {
   if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("only http and https URLs can be read");
@@ -212,7 +253,7 @@ async function readBody(response: Response): Promise<string> {
 
 export async function runWebFetch(rawUrl: string, options: WebFetchOptions = {}): Promise<WebFetchResult> {
   const env = options.env ?? process.env;
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl = withAbort(options.fetchImpl ?? (proxied(env) ? fetch : pinnedFetch), options.abortSignal);
   const lookupImpl = options.lookupImpl ?? defaultLookup;
   const offset = Math.max(0, Math.floor(options.offset ?? 0));
   const maxChars = Math.min(MAX_CHARS, Math.max(500, Math.floor(options.maxChars ?? DEFAULT_CHARS)));
@@ -229,8 +270,10 @@ export async function runWebFetch(rawUrl: string, options: WebFetchOptions = {})
     let finalUrl = url.toString();
     let via: "local" | "reader" = "local";
     await assertPublic(url, lookupImpl);
+    // The fragment never reaches the server, so it is not part of what was fetched.
+    const cacheKey = url.toString().replace(/#.*$/, "");
     const page = options.fetchImpl ? undefined
-      : await cacheGet<{ title: string | null; text: string; finalUrl: string; via: "local" | "reader" }>("page", url.toString(), env);
+      : await cacheGet<{ title: string | null; text: string; finalUrl: string; via: "local" | "reader" }>("page", cacheKey, env);
     if (page) {
       const content = page.text.slice(offset, offset + maxChars);
       return { ok: true, url: url.toString(), final_url: page.finalUrl, title: page.title, content, offset,
@@ -271,11 +314,15 @@ export async function runWebFetch(rawUrl: string, options: WebFetchOptions = {})
       const body = await readBody(response);
       ({ title, text } = /html|xml/i.test(type) ? htmlToText(body) : { title: null, text: cleanText(body).trim() });
     }
-    if (!options.fetchImpl) await cacheSet("page", url.toString(), { title, text, finalUrl, via }, env);
+    if (!options.fetchImpl) await cacheSet("page", cacheKey, { title, text, finalUrl, via }, env);
     const content = text.slice(offset, offset + maxChars);
     return { ok: true, url: url.toString(), final_url: finalUrl, title, content, offset, total_chars: text.length,
              truncated: offset + maxChars < text.length, via };
   } catch (error) {
-    return { ok: false, url: url.toString(), message: error instanceof Error ? error.message : String(error) };
+    // A refused connection surfaces as "fetch failed" with the reason as its cause.
+    const cause = error instanceof Error && error.cause instanceof Error ? error.cause : undefined;
+    const message = cause?.message === "that address is not public" ? cause.message
+      : error instanceof Error ? error.message : String(error);
+    return { ok: false, url: url.toString(), message };
   }
 }

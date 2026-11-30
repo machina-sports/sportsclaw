@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { htmlToText, isBlockedAddress, runWebFetch } from "../dist/web-fetch.js";
+import { htmlToText, isBlockedAddress, publicLookup as connectionLookup, runWebFetch } from "../dist/web-fetch.js";
 import { WEB_SEARCH_DESCRIPTION, parseDuckDuckGo, runWebSearch, webSearchMode } from "../dist/web-search.js";
 
 const DDG_HTML = `
@@ -76,6 +76,23 @@ describe("web_search", () => {
     assert.match(out.errors.join(" "), /searxng: HTTP 503/);
   });
 
+  it("reports a DuckDuckGo challenge page as blocked, and does not keep a Wikipedia-only result", async () => {
+    const challenge = '<form id="challenge-form"><script src="/anomaly.js?sv=html"></script></form>';
+    const { impl } = router([["html.duckduckgo.com", { status: 202, body: challenge }], ["wikipedia.org", WIKI]]);
+    const out = await runWebSearch("2025 AL MVP", { env: {}, fetchImpl: impl });
+    assert.deepEqual(out.backends, ["wikipedia"]);
+    assert.match(out.errors.join(" "), /duckduckgo: blocked \(challenge page\)/);
+  });
+
+  it("cancels its requests with the turn", async () => {
+    const signals = [];
+    const impl = async (url, init) => { signals.push(init.signal); throw new Error("aborted"); };
+    const controller = new AbortController();
+    await runWebSearch("x", { env: {}, fetchImpl: impl, abortSignal: controller.signal });
+    controller.abort();
+    assert.ok(signals.length >= 2 && signals.every((s) => s.aborted));
+  });
+
   it("returns nothing found when every backend fails", async () => {
     const { impl } = router([["duckduckgo", new Error("blocked")], ["wikipedia.org", new Error("down")]]);
     const out = await runWebSearch("x", { env: {}, fetchImpl: impl });
@@ -109,6 +126,14 @@ describe("web_fetch", () => {
     const redirected = await runWebFetch("https://public.example/a", { fetchImpl: hop.impl, lookupImpl: publicLookup });
     assert.equal(redirected.ok, false);
     assert.equal(hop.calls.length, 1, "the redirect target is never requested");
+  });
+
+  it("connects only to addresses that are public: a name resolving inward is refused by the connection itself", async () => {
+    const resolve = (host, options) => new Promise((done) => connectionLookup(host, options, (error, address) => done({ error, address })));
+    for (const options of [{ all: true }, {}]) {
+      const { error } = await resolve("localhost", options);
+      assert.equal(error?.message, "that address is not public");
+    }
   });
 
   it("refuses hosts that resolve inward and redirects that point inward", async () => {
@@ -184,6 +209,33 @@ describe("web_fetch", () => {
 });
 
 describe("web result cache", () => {
+  it("keeps entries private, ignores one dated in the future, and deletes expired ones", async () => {
+    const { mkdtempSync, statSync, writeFileSync, utimesSync, readdirSync, existsSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { cacheGet, cacheSet } = await import("../dist/web-search.js");
+    const env = { XDG_CACHE_HOME: mkdtempSync(join(tmpdir(), "sc-web-")) };
+    const dir = join(env.XDG_CACHE_HOME, "sportsclaw-web");
+    await cacheSet("search", "fresh", { n: 1 }, env);
+    assert.equal(statSync(dir).mode & 0o777, 0o700);
+    const [entry] = readdirSync(dir).filter((name) => name.endsWith(".json"));
+    assert.equal(statSync(join(dir, entry)).mode & 0o777, 0o600);
+
+    // An entry claiming to be written in the future is not served.
+    await cacheSet("search", "future", { n: 2 }, env);
+    const future = readdirSync(dir).filter((name) => name.endsWith(".json") && name !== entry)[0];
+    writeFileSync(join(dir, future), JSON.stringify({ at: Date.now() + 86_400_000, value: { n: 2 } }));
+    assert.equal(await cacheGet("search", "future", env), undefined);
+
+    // An expired entry is deleted by the next write, once the sweep is due.
+    const old = new Date(Date.now() - 3_600_000);
+    utimesSync(join(dir, entry), old, old);
+    utimesSync(join(dir, ".swept"), old, old);
+    await cacheSet("search", "another", { n: 3 }, env);
+    assert.equal(existsSync(join(dir, entry)), false);
+    assert.deepEqual(await cacheGet("search", "another", env), { n: 3 });
+  });
+
   it("returns a stored value until it expires and survives across calls", async () => {
     const { mkdtempSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");

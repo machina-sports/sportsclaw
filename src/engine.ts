@@ -3881,17 +3881,18 @@ export class sportsclawEngine {
           },
           required: ["query"],
         }),
-        execute: async (args: { query: string }) => {
+        execute: async (args: { query: string }, call?: { abortSignal?: AbortSignal }) => {
+          const abortSignal = call?.abortSignal;
           if (await webHeld()) return { found: false, not_run: true, query: args.query, message: DATA_TOOLS_FIRST_MESSAGE };
           if (searchesThisTurn >= MAX_SEARCHES_PER_TURN) {
             return { found: false, not_run: true, query: args.query, message: `Search limit reached (${MAX_SEARCHES_PER_TURN} per turn).` };
           }
           searchesThisTurn += 1;
-          const found = await runWebSearch(args.query);
+          const found = await runWebSearch(args.query, { abortSignal });
           if (!found.found) return found;
           const cited = { ...found, citation_rule: CITATION_RULE };
           // Snippets are untrusted page text: drop any written to the assistant.
-          const { drop } = await screenItems(found.results.map((r) => `${r.title} — ${r.snippet}`));
+          const { drop } = await screenItems(found.results.map((r) => `${r.title} — ${r.snippet}`), { abortSignal });
           if (!drop.length) return cited;
           logSecurityEvent("injection_attempt", { source: "web_search", query: args.query.slice(0, 200), removed: drop.length });
           const results = found.results.filter((_, i) => !drop.includes(i));
@@ -3908,18 +3909,19 @@ export class sportsclawEngine {
           },
           required: ["url"],
         }),
-        execute: async (args: { url: string; offset?: number }) => {
+        execute: async (args: { url: string; offset?: number }, call?: { abortSignal?: AbortSignal }) => {
+          const abortSignal = call?.abortSignal;
           if (await webHeld()) return { ok: false, not_run: true, url: args.url, message: DATA_TOOLS_FIRST_MESSAGE };
           if (fetchesThisTurn >= MAX_FETCHES_PER_TURN) {
             return { ok: false, not_run: true, url: args.url, message: `Page limit reached (${MAX_FETCHES_PER_TURN} per turn).` };
           }
           fetchesThisTurn += 1;
-          const page = await runWebFetch(args.url, { offset: args.offset });
+          const page = await runWebFetch(args.url, { offset: args.offset, abortSignal });
           if (!page.ok) return page;
           const cited = { ...page, citation_rule: CITATION_RULE };
           // Page text is untrusted: lines written to the assistant are replaced with a marker.
           // The title is page text too, so it is screened as the first line.
-          const screened = await screenUntrustedText(`${page.title ?? "-"}\n${page.content}`);
+          const screened = await screenUntrustedText(`${page.title ?? "-"}\n${page.content}`, { abortSignal });
           if (!screened.removedLines) return cited;
           logSecurityEvent("injection_attempt", { source: "web_fetch", url: page.final_url.slice(0, 300), removed: screened.removedLines });
           const [title, ...rest] = screened.text.split("\n");
