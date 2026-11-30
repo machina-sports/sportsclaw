@@ -117,6 +117,7 @@ import {
   ApprovalPendingHalt,
 } from "./approval.js";
 import { isGuideIntent, generateGuideResponse } from "./guide.js";
+import { createImageTriage } from "./media-triage.js";
 import { classifyQueryComplexity } from "./routing/complexity.js";
 import { createTurnTriage } from "./turn-triage.js";
 import { recordTokens, tokensUsedToday } from "./token-ledger.js";
@@ -1147,6 +1148,8 @@ export class sportsclawEngine {
   private mainModelId: string;
   private config: Required<sportsclawConfig>;
   private messages: Message[] = [];
+  /** Opt-in shadow image triage (SPORTSCLAW_MEDIA_TRIAGE=shadow): logged only. */
+  private readonly imageTriage = createImageTriage();
   /** Opt-in shadow turn triage (SPORTSCLAW_TURN_TRIAGE=shadow): logged only. */
   private readonly turnTriage = createTurnTriage();
   private registry: ToolRegistry;
@@ -5625,6 +5628,14 @@ export class sportsclawEngine {
     };
 
     if ((options?.images && options.images.length > 0) || this._media?.length) {
+      // Opt-in shadow image triage: never awaited, changes nothing, logs no image data.
+      if (this.imageTriage) {
+        for (const [index, img] of (options?.images ?? []).entries()) {
+          void this.imageTriage(img).then((triage) => {
+            if (triage) console.error(`[sportsclaw] image_triage ${JSON.stringify({ index, ...triage })}`);
+          });
+        }
+      }
       const parts: any[] = [{ type: "text", text: sanitizedPrompt }];
       for (const img of options?.images ?? []) {
         parts.push({
