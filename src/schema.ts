@@ -47,6 +47,7 @@ export const DEFAULT_SPORT_SKILLS = [
   "cricket",
   "volleyball",
   "xctf",
+  "mma",
 ] as const;
 
 /** Sports available on request but not installed by default. */
@@ -89,6 +90,7 @@ export const SKILL_DESCRIPTIONS: Record<string, string> = {
   cricket: "Cricket — live scores via ESPN + historical data via Cricsheet",
   volleyball: "Volleyball — Dutch leagues & national teams via Nevobo",
   xctf: "Cross Country & Track — NCAA results via TFRRS & The Stride Report",
+  mma: "MMA (UFC) — events, fight results and fight stats (strikes, takedowns, control) via ESPN, Wikipedia fallback",
   kalshi: "Kalshi — CFTC-regulated prediction markets & event contracts",
   polymarket: "Polymarket — decentralized prediction markets & odds",
   news: "Sports News — headlines & articles via RSS feeds & Google News",

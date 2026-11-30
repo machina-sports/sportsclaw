@@ -51,6 +51,7 @@ const EXPECTED_DEFAULT_SPORTS = [
   "cricket",
   "volleyball",
   "xctf",
+  "mma",
 ];
 const EXPECTED_OPTIONAL_SPORTS = ["esports"];
 const EXPECTED_DEFAULT_SUPPORT = [
@@ -148,9 +149,9 @@ async function runOfflineBootstrap(catalogModules) {
 }
 
 describe("catalog constants", () => {
-  it("exposes exactly the 14 default sports, in order", () => {
+  it("exposes exactly the 15 default sports, in order", () => {
     assert.deepEqual([...DEFAULT_SPORT_SKILLS], EXPECTED_DEFAULT_SPORTS);
-    assert.equal(DEFAULT_SPORT_SKILLS.length, 14);
+    assert.equal(DEFAULT_SPORT_SKILLS.length, 15);
   });
 
   it("exposes esports as the only optional sport", () => {
@@ -172,7 +173,7 @@ describe("catalog constants", () => {
       assert.ok(!seen.has(name), `${name} appears in more than one category`);
       seen.add(name);
     }
-    assert.equal(seen.size, 22);
+    assert.equal(seen.size, 23);
   });
 
   it("keeps DEFAULT_SKILLS backwards compatible: default sports then default support", () => {
@@ -180,7 +181,7 @@ describe("catalog constants", () => {
       [...DEFAULT_SKILLS],
       [...EXPECTED_DEFAULT_SPORTS, ...EXPECTED_DEFAULT_SUPPORT]
     );
-    assert.equal(DEFAULT_SKILLS.length, 20);
+    assert.equal(DEFAULT_SKILLS.length, 21);
   });
 });
 
@@ -358,7 +359,7 @@ describe("categorizeSchema", () => {
 });
 
 describe("summarizeInstalledSchemas", () => {
-  it("reports 15 sports, 7 support modules, 22 schemas and the summed tool count for a full install", () => {
+  it("reports 16 sports, 7 support modules, 23 schemas and the summed tool count for a full install", () => {
     // Distinct per-schema counts so a wrong sum cannot pass by accident.
     const schemas = ALL_KNOWN.map((name, i) => fixtureSchema(name, i + 1));
     const expectedTools = schemas.reduce((sum, s) => sum + s.tools.length, 0);
@@ -370,9 +371,9 @@ describe("summarizeInstalledSchemas", () => {
     assert.deepEqual(summary.defaultSupport, EXPECTED_DEFAULT_SUPPORT);
     assert.deepEqual(summary.optionalSupport, EXPECTED_OPTIONAL_SUPPORT);
     assert.deepEqual(summary.unknown, []);
-    assert.equal(summary.totalSports, 15);
+    assert.equal(summary.totalSports, 16);
     assert.equal(summary.totalSupport, 7);
-    assert.equal(summary.totalSchemas, 22);
+    assert.equal(summary.totalSchemas, 23);
     assert.equal(summary.totalTools, expectedTools);
   });
 
