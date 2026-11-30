@@ -19,6 +19,16 @@ import {
 
 import { generate } from "./inference/run.js";
 import { DECISION_LIMITS } from "./decision-client.js";
+import {
+  DEFAULT_WEB_SEARCH_MODEL,
+  MAX_SEARCHES_PER_TURN,
+  WEB_SEARCH_DESCRIPTION,
+  WEB_SEARCH_TOOL,
+  runWebSearch,
+  webSearchApiKey,
+  webSearchKeyHint,
+  webSearchMode,
+} from "./web-search.js";
 
 import { resolveModel, resolveAuthForModel } from "./llm-providers.js";
 
@@ -3826,6 +3836,43 @@ export class sportsclawEngine {
         }
       },
     });
+
+    // -----------------------------------------------------------------
+    // Web search for what no data tool covers (SPORTSCLAW_WEB_SEARCH=off opts out)
+    // -----------------------------------------------------------------
+
+    if (webSearchMode() === "on") {
+      let searchesThisTurn = 0;
+      toolMap[WEB_SEARCH_TOOL] = defineTool({
+        description: WEB_SEARCH_DESCRIPTION,
+        inputSchema: jsonSchema({
+          type: "object",
+          properties: {
+            query: { type: "string", description: "What to look up, as a specific search request." },
+          },
+          required: ["query"],
+        }),
+        execute: async (args: { query: string }) => {
+          if (searchesThisTurn >= MAX_SEARCHES_PER_TURN) {
+            return { found: false, query: args.query, message: `Search limit reached (${MAX_SEARCHES_PER_TURN} per turn).` };
+          }
+          const apiKey = webSearchApiKey();
+          if (!apiKey) {
+            return { found: false, query: args.query, message: webSearchKeyHint() };
+          }
+          searchesThisTurn += 1;
+          try {
+            return await runWebSearch(args.query, {
+              apiKey,
+              modelId: process.env.SPORTSCLAW_WEB_SEARCH_MODEL || DEFAULT_WEB_SEARCH_MODEL,
+            });
+          } catch (error) {
+            if (isHalt(error)) throw error;
+            return { found: false, query: args.query, message: `Web search failed: ${error instanceof Error ? error.message : String(error)}` };
+          }
+        },
+      });
+    }
 
     // -----------------------------------------------------------------
     // Chart visualization tool
