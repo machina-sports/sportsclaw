@@ -472,15 +472,15 @@ export interface SamplingConfig {
 // ---------------------------------------------------------------------------
 
 /** Routing providers are separate from LLMProvider: they never answer a user. */
-export type SkillRoutingProvider = "generative" | "jev";
+export type SkillRoutingProvider = "generative" | "jev" | "gemini";
 
 /** Trusted, caller-authored routing settings. Never model-authored. */
 export interface SkillRoutingConfig {
   /** Which router to use. Default: "generative" (unchanged behavior). */
   provider?: SkillRoutingProvider;
-  /** Cloud consent. "jev" requires an explicit "cloud_allowed". Default: "local_only". */
+  /** Cloud consent. "jev" and "gemini" require an explicit "cloud_allowed". Default: "local_only". */
   dataPolicy?: "local_only" | "cloud_allowed";
-  /** Pinned decision model. Default: "jev-1.13.0". */
+  /** Pinned decision model. Default: "jev-1.13.0", or "gemini-decision-1" for "gemini". */
   model?: string;
   /** Bounded per-request deadline in ms (250–60000). Default: 8000. */
   timeoutMs?: number;
@@ -534,7 +534,7 @@ export type SkillRoutingStatus = "selected" | "no_tools" | "clarify" | "unsuppor
 export interface SkillRoutingMeta {
   status: SkillRoutingStatus;
   /** Which layer produced the outcome. */
-  source: "deterministic" | "jev";
+  source: "deterministic" | "jev" | "gemini";
   /** Enumerated code — never provider text. */
   reasonCode: string;
   /** Model reported by a validated response. Absent for a rule decision. */
@@ -550,7 +550,7 @@ export interface SkillRoutingMeta {
 // ---------------------------------------------------------------------------
 
 /** Decision providers are separate from LLMProvider: they never answer a user. */
-export type EvidenceVerifierProvider = "generative" | "jev";
+export type EvidenceVerifierProvider = "generative" | "jev" | "gemini";
 
 /** Opt-in settings for the evidence verifier. Every field has a safe default. */
 export interface EvidenceVerifierConfig {
@@ -1161,6 +1161,8 @@ export interface GameState {
   awayScore: number;
   status: "scheduled" | "in_progress" | "final" | "other";
   leader: "home" | "away" | "tie";
+  /** The scoreboard's own status text, e.g. "Q4 2:31" or "88'", when it gives one. */
+  detail?: string;
 }
 
 export type GameEventType = "game_start" | "score_change" | "lead_change" | "final";

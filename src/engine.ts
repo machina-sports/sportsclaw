@@ -19,6 +19,7 @@ import {
 
 import { generate } from "./inference/run.js";
 import { DECISION_LIMITS } from "./decision-client.js";
+import { decideReplyLanguage, isAmbiguousMessage, languageDirective, recentUserTexts, replyLanguageProvider } from "./reply-language.js";
 
 import { resolveModel, resolveAuthForModel } from "./llm-providers.js";
 
@@ -117,6 +118,8 @@ import {
 } from "./approval.js";
 import { isGuideIntent, generateGuideResponse } from "./guide.js";
 import { createImageTriage } from "./media-triage.js";
+import { classifyQueryComplexity } from "./routing/complexity.js";
+import { createTurnTriage } from "./turn-triage.js";
 import { recordTokens, tokensUsedToday } from "./token-ledger.js";
 import { createTask, listTasks, completeTask } from "./taskbus.js";
 import { renderChart, type ChartType, type BracketMatch } from "./charts.js";
@@ -1147,6 +1150,8 @@ export class sportsclawEngine {
   private messages: Message[] = [];
   /** Opt-in shadow image triage (SPORTSCLAW_MEDIA_TRIAGE=shadow): logged only. */
   private readonly imageTriage = createImageTriage();
+  /** Opt-in shadow turn triage (SPORTSCLAW_TURN_TRIAGE=shadow): logged only. */
+  private readonly turnTriage = createTurnTriage();
   private registry: ToolRegistry;
   private agents: AgentDef[] = [];
   private _generatedImages: GeneratedImage[] = [];
@@ -1801,10 +1806,10 @@ export class sportsclawEngine {
     return { maxOutputTokens: CHECKER_OUTPUT_TOKENS + thinking, ...(opts ? { providerOptions: opts } : {}) };
   }
 
-  /** True when the operator approved a public data pool for Jev advisory routing. */
+  /** True when the operator approved a public data pool for decision-model (Jev or Gemini) advisory routing. */
   private publicDataMode(): boolean {
     const routing = resolveSkillRoutingSettings(this.config.routing);
-    return routing.provider === "jev" && routing.publicDataTools.length > 0;
+    return routing.provider !== "generative" && routing.publicDataTools.length > 0;
   }
 
   /**
@@ -2014,7 +2019,7 @@ export class sportsclawEngine {
     // A misconfigured deployment policy refuses before any verifier is called.
     if (
       settings.diagnostics.includes("invalid_generativeAction") ||
-      (settings.provider === "jev" && settings.diagnostics.includes("invalid_publicToolNames"))
+      (settings.provider !== "generative" && settings.diagnostics.includes("invalid_publicToolNames"))
     ) {
       if (this.config.verbose) console.error("[sportsclaw] invalid evidence setting; refusing to verify");
       return unavailable;
@@ -2050,10 +2055,10 @@ export class sportsclawEngine {
     /** Set when admitted Jev mode routes a source-free report to the primary checker below. */
     let sourceFreeReceipt: EvidenceVerificationReceipt | undefined;
     const startedAt = Date.now();
-    if (settings.provider === "jev") {
+    if (settings.provider !== "generative") {
       if (!settings.enabled) {
         this.recordEvidenceReceipt({
-          provider: "jev", requestedModel: settings.model, status: "blocked",
+          provider: settings.provider, requestedModel: settings.model, status: "blocked",
           reasonCode: settings.reasonCode ?? "disabled", latencyMs: 0,
           questionCount: 0, fallbackUsed: false, recheck: params.correctionAttempted === true,
         });
@@ -2067,7 +2072,7 @@ export class sportsclawEngine {
         // fall back: the same material must not reach another verifier instead.
         const blocked = (reasonCode: string): string => {
           this.recordEvidenceReceipt({
-            provider: "jev", requestedModel: settings.model, status: "blocked", reasonCode, latencyMs: 0,
+            provider: settings.provider, requestedModel: settings.model, status: "blocked", reasonCode, latencyMs: 0,
             questionCount: 0, fallbackUsed: false, recheck: params.correctionAttempted === true,
           });
           return params.correctionAttempted ? unavailable : unverified(reasonCode);
@@ -2290,7 +2295,7 @@ export class sportsclawEngine {
         }
         if (params.correctionAttempted) return unavailable;
         // The existing single correction; its recheck runs the factual check, then this review.
-        if (settings.provider === "jev" || strict || settings.generativeAction === "correct") return await correctAndRecheck(mismatches);
+        if (settings.provider !== "generative" || strict || settings.generativeAction === "correct") return await correctAndRecheck(mismatches);
         if (this._verifyNotes) this._verifyNotes.flagged = mismatches.map((d) => stripInternalEvidenceArtifacts(d.claim).slice(0, 300));
         return draft;
       } catch (e) {
@@ -2332,7 +2337,7 @@ export class sportsclawEngine {
       if (settings.generativeAction === "correct") return await correctAndRecheck(actionable);
       // Public-data mode never keeps a flagged draft: the Jev path keeps its own
       // correct-and-recheck for the source-free check it routed here; otherwise refuse.
-      if (strict) return settings.provider === "jev" ? await correctAndRecheck(actionable) : unavailable;
+      if (strict) return settings.provider !== "generative" ? await correctAndRecheck(actionable) : unavailable;
 
       if (this.config.verbose) {
         console.error(
@@ -5090,7 +5095,24 @@ export class sportsclawEngine {
     return out;
   }
 
+  /**
+   * For a message that shows no language of its own ("Ok?", a name, a score),
+   * a decision call picks the reply language from the user's recent messages
+   * and the turn carries it as trusted caller configuration.
+   */
+  private async withReplyLanguage(userPrompt: string, options?: RunOptions): Promise<RunOptions | undefined> {
+    if ((options?.delegationDepth ?? 0) > 0 || !isAmbiguousMessage(userPrompt)) return options;
+    const provider = replyLanguageProvider();
+    if (provider === "off") return options;
+    const recent = recentUserTexts(options?.history, this.messages as Array<{ role: string; content: unknown }>);
+    const code = await decideReplyLanguage(userPrompt, recent, { provider, abortSignal: options?.abortSignal });
+    if (!code) return options;
+    const directive = languageDirective(code);
+    return { ...options, systemPrompt: options?.systemPrompt ? `${options.systemPrompt}\n\n${directive}` : directive };
+  }
+
   private async runExclusive(userPrompt: string, options?: RunOptions): Promise<string> {
+    options = await this.withReplyLanguage(userPrompt, options);
     this._runToolResults = [];
     // Before anything can throw: a run that fails early must not leave its media steps on the last run's trace.
     this._lastRunTrace = null;
@@ -5352,6 +5374,25 @@ export class sportsclawEngine {
     // --- YOLO mode: log entry for observability ---
     if (this.config.yoloMode && this.config.verbose) {
       console.error("[sportsclaw] YOLO MODE — autonomous execution, zero interactive gates");
+    }
+
+    // --- Opt-in shadow turn triage: logged next to the current heuristics, never awaited ---
+    // It changes nothing in this turn; the paired log calibrates each question
+    // before any of them replaces its heuristic. The prompt text is not logged.
+    if (this.turnTriage) {
+      const priorTurns = this.messages.filter(
+        (m) => (m.role === "user" || m.role === "assistant") && !String(m.content).startsWith("[MEMORY]")
+      );
+      const recentUserMessages = priorTurns.filter((m) => m.role === "user").slice(-3).map((m) => String(m.content));
+      const heuristics = {
+        complexity: classifyQueryComplexity(sanitizedPrompt),
+        visual: isVisualIntent(sanitizedPrompt),
+        guide: isGuideIntent(sanitizedPrompt),
+        followUp: priorTurns.length > 0,
+      };
+      void this.turnTriage(sanitizedPrompt, recentUserMessages).then((triage) => {
+        if (triage) console.error(`[sportsclaw] turn_triage ${JSON.stringify({ ...triage, heuristics })}`);
+      });
     }
 
     // --- Sprint 2: Guide subagent — intercept meta-queries early ---
@@ -5752,7 +5793,7 @@ export class sportsclawEngine {
     const approvedPool = poolSettings.publicDataTools;
     const skillToolNames = new Set(approvedPool.length > 0 ? this.registry.getAllToolSpecs().map((spec) => spec.name) : []);
     const invalidPool = poolSettings.diagnostics.includes("invalid_publicDataTools") ||
-      (approvedPool.length > 0 && poolSettings.provider !== "jev") || approvedPool.some((name) =>
+      (approvedPool.length > 0 && poolSettings.provider === "generative") || approvedPool.some((name) =>
       name.startsWith("mcp__") || !skillToolNames.has(name) || this.registry.getSkillName(name) === undefined);
     if (invalidPool || (routingOutcome && routingOutcome.status !== "selected" && !noTools)) {
       if (this.config.verbose) {
@@ -6584,8 +6625,8 @@ export class sportsclawEngine {
     // cloud consent; never when the enabled Jev verifier is the one checker for
     // the turn, which gets the failed sources itself.
     const verifierSettings = resolveEvidenceVerifierSettings(this.config.evidenceVerifier);
-    const jevCovers = verifierSettings.provider === "jev" && verifierSettings.enabled;
-    const checkerCoversFailures = jevCovers || (successes.length > 0 && verifierSettings.provider !== "jev");
+    const decisionCovers = verifierSettings.provider !== "generative" && verifierSettings.enabled;
+    const checkerCoversFailures = decisionCovers || (successes.length > 0 && verifierSettings.provider === "generative");
     if (netFailures.length > 0 && !checkerCoversFailures) {
       responseText = await this.applyEvidenceGate({
         userPrompt: sanitizedPrompt,
@@ -6606,7 +6647,7 @@ export class sportsclawEngine {
     // A captured document is always judged by the configured checker, even
     // when no tool ran; plain chat with no evidence makes no check unless a
     // public data pool is approved, where source-free prose is checked too.
-    if (successes.length > 0 || (jevCovers && netFailures.length > 0) || capturedArtifact || this.publicDataMode()) {
+    if (successes.length > 0 || (decisionCovers && netFailures.length > 0) || capturedArtifact || this.publicDataMode()) {
       const successIds = new Set(succeededExternalTools.keys());
       const toolOutputs = this.collectToolOutputSnippets(
         result.steps as Array<{
