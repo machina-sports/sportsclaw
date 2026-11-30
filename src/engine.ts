@@ -117,6 +117,8 @@ import {
   ApprovalPendingHalt,
 } from "./approval.js";
 import { isGuideIntent, generateGuideResponse } from "./guide.js";
+import { classifyQueryComplexity } from "./routing/complexity.js";
+import { createTurnTriage } from "./turn-triage.js";
 import { recordTokens, tokensUsedToday } from "./token-ledger.js";
 import { createTask, listTasks, completeTask } from "./taskbus.js";
 import { renderChart, type ChartType, type BracketMatch } from "./charts.js";
@@ -1145,6 +1147,8 @@ export class sportsclawEngine {
   private mainModelId: string;
   private config: Required<sportsclawConfig>;
   private messages: Message[] = [];
+  /** Opt-in shadow turn triage (SPORTSCLAW_TURN_TRIAGE=shadow): logged only. */
+  private readonly turnTriage = createTurnTriage();
   private registry: ToolRegistry;
   private agents: AgentDef[] = [];
   private _generatedImages: GeneratedImage[] = [];
@@ -5367,6 +5371,25 @@ export class sportsclawEngine {
     // --- YOLO mode: log entry for observability ---
     if (this.config.yoloMode && this.config.verbose) {
       console.error("[sportsclaw] YOLO MODE — autonomous execution, zero interactive gates");
+    }
+
+    // --- Opt-in shadow turn triage: logged next to the current heuristics, never awaited ---
+    // It changes nothing in this turn; the paired log calibrates each question
+    // before any of them replaces its heuristic. The prompt text is not logged.
+    if (this.turnTriage) {
+      const priorTurns = this.messages.filter(
+        (m) => (m.role === "user" || m.role === "assistant") && !String(m.content).startsWith("[MEMORY]")
+      );
+      const recentUserMessages = priorTurns.filter((m) => m.role === "user").slice(-3).map((m) => String(m.content));
+      const heuristics = {
+        complexity: classifyQueryComplexity(sanitizedPrompt),
+        visual: isVisualIntent(sanitizedPrompt),
+        guide: isGuideIntent(sanitizedPrompt),
+        followUp: priorTurns.length > 0,
+      };
+      void this.turnTriage(sanitizedPrompt, recentUserMessages).then((triage) => {
+        if (triage) console.error(`[sportsclaw] turn_triage ${JSON.stringify({ ...triage, heuristics })}`);
+      });
     }
 
     // --- Sprint 2: Guide subagent — intercept meta-queries early ---
