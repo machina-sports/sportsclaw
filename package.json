@@ -1,7 +1,11 @@
 {
   "name": "sportsclaw-engine-core",
-  "version": "0.33.0",
+  "version": "0.33.1",
   "description": "A CLI and bot scaffold that connects any LLM to live sports data via sports-skills. Supports Anthropic, OpenAI, Google, and Azure Foundry.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/machina-sports/sportsclaw.git"
+  },
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

@@ -34,6 +34,7 @@ describe("release workflow", () => {
     assert.doesNotMatch(verify, /id-token|contents: write|secrets\./);
     assert.match(verify, /does not match package\.json/);
     assert.match(verify, /is not on main/);
+    assert.match(verify, /package\.json repository\.url is/);
     assert.match(verify, /node --test test\/\*\.test\.mjs/);
   });
 
