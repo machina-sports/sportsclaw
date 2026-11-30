@@ -93,7 +93,7 @@ function runIsolated(prefix, body) {
 
     // Real run(); MCP init, tool construction and the system prompt are fixtures.
     // Every tool execution, model call, Jev request and credential read is counted.
-    function harness({routing, messages = [], reply, attemptTools, parallelAgents = false, verdict}) {
+    function harness({routing, messages = [], reply, attemptTools, parallelAgents = false, verdict, extraTools = []}) {
       const counts = {http:0, tools:0, credentialReads:0, executed:[]};
       const bodies = [];
       const env = Object.defineProperty({}, 'TYPESAFE_API_KEY', {get(){counts.credentialReads++;return 'synthetic-key';}});
@@ -127,7 +127,7 @@ function runIsolated(prefix, body) {
       }});
       const skills = ['nba','nfl'];
       const specs = skills.map(skill=>({name:skill+'_get_scores',description:'scores',parameters:{}}));
-      const toolNames = [...specs.map(spec=>spec.name), 'spawn_subagent', 'update_fan_profile', 'mcp__unrelated'];
+      const toolNames = [...specs.map(spec=>spec.name), 'spawn_subagent', 'update_fan_profile', 'mcp__unrelated', ...extraTools];
       const engine = Object.create(sportsclawEngine.prototype);
       engine.config = {...DEFAULT_CONFIG, maxTurns:3, parallelAgents,
         routing:{provider:'jev', dataPolicy:routing.dataPolicy ?? 'cloud_allowed', env, transport,
@@ -279,6 +279,29 @@ test('a nonempty advisory shortlist cannot execute unrelated external or busines
     console.log(JSON.stringify({executed:[...new Set(counts.executed)]}));
   `);
   assert.deepEqual(result, {executed:['nba_get_scores']});
+});
+
+test('the web tools stay offered and executable whatever the decision router suggests', () => {
+  const result = runIsolated('jev-run-advisory-web-', `
+    const web = ['web_search', 'web_fetch'];
+    const outcomes = {};
+    for (const [label, routing] of [
+      ['selected', {disposition:'select', required:['c0']}],
+      ['no_tools', {disposition:'no_tools'}],
+      ['unsupported', {disposition:'unsupported'}],
+    ]) {
+      const {engine, model, counts} = harness({routing, reply:'WEB_REPLY', extraTools:web,
+        attemptTools:['web_search', 'nfl_get_scores', 'mcp__unrelated', 'spawn_subagent']});
+      const answer = await engine.run('Who won the 2025 AL MVP award?');
+      assert.match(answer, /WEB_REPLY/, label);
+      const offered = (model.doGenerateCalls[0].tools ?? []).map(t => t.name);
+      for (const name of web) assert.ok(offered.includes(name), label + ': ' + name + ' is offered');
+      assert.ok(!offered.includes('nfl_get_scores'), label + ': no widening to an unsuggested skill');
+      outcomes[label] = [...new Set(counts.executed)];
+    }
+    console.log(JSON.stringify(outcomes));
+  `);
+  assert.deepEqual(result, {selected:['web_search'], no_tools:['web_search'], unsupported:['web_search']});
 });
 
 test('explicit agents cannot restore executors excluded by advisory routing', () => {
@@ -923,10 +946,11 @@ test('a failed NFL read of the public Polymarket reader stays failed beside its 
       assert.equal(h.engine.lastRunTrace.parallelAgents, parallelAgents, 'the intended lane path ran');
       const checkers = h.counts.toolless.filter(isChecker);
       const corrections = h.counts.toolless.filter(isCorrection);
-      // Reader ownership and permissions are unchanged: only the approved reader and its result reader.
+      // Reader ownership and permissions are unchanged: only the approved reader and its result reader,
+      // beside the web tools, which belong to no skill and stay offered on every route.
       for (const prompt of h.counts.mainPrompts) {
         assert.ok(prompt.offered.includes(PM));
-        assert.deepEqual(prompt.offered.filter((name) => name !== PM && name !== 'query_tool_result'), [], 'no other executor offered');
+        assert.deepEqual(prompt.offered.filter((name) => ![PM, 'query_tool_result', 'web_search', 'web_fetch'].includes(name)), [], 'no other executor offered');
       }
       assert.ok(h.counts.dispatched.every((name) => name === PM), 'only the approved reader dispatched');
       // The actual SDK tool-call input reached dispatch unchanged.

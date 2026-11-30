@@ -6007,11 +6007,14 @@ export class sportsclawEngine {
     const publicPool = advisory ? approvedPool.filter((name) => name in tools) : [];
     // Advisory data inputs exclude legacy always-active external/business tools.
     const advisorySkills = new Set(routing.decision?.selectedSkills ?? []);
+    // The web tools belong to no skill, so a skill shortlist can neither select
+    // nor drop them: they stay offered, behind the data-tools-first gate.
+    const webTools = [WEB_SEARCH_TOOL, WEB_FETCH_TOOL].filter((name) => name in tools);
     const advisoryTools = advisory ? [...new Set([...(routing.activeTools ?? []).filter((name) => {
       if (noToolsExecutors.includes(name)) return true;
       const skill = this.registry.getSkillName(name);
       return !name.startsWith("mcp__") && skill !== undefined && advisorySkills.has(skill);
-    }), ...publicPool])] : undefined;
+    }), ...publicPool, ...webTools])] : undefined;
     // Public-data mode: the reader of this turn's stored results joins any route
     // that keeps a schema-owned data executor, unless the caller allowlist removed
     // it. It reads only results of its own call's executable tools (withExecutors).
@@ -6022,7 +6025,7 @@ export class sportsclawEngine {
         ? [...names, QUERY_TOOL_RESULT_TOOL]
         : names;
     // no_tools offers only the pool and the definitions history needs (widened below).
-    let routedTools = withReader(noTools ? [...noToolsExecutors, ...publicPool] : advisory ? advisoryTools : routing.activeTools);
+    let routedTools = withReader(noTools ? [...noToolsExecutors, ...publicPool, ...webTools] : advisory ? advisoryTools : routing.activeTools);
     let activeTools = finalizeActiveTools({
       routedActiveTools: routedTools,
       isFollowUp,
@@ -6060,7 +6063,7 @@ export class sportsclawEngine {
       if (constrained !== undefined) {
         // The agent's filter narrows advice and the pool; it never adds tools beyond them.
         routedTools = withReader(noTools
-          ? [...noToolsExecutors, ...publicPool.filter((name) => constrained.includes(name))]
+          ? [...noToolsExecutors, ...[...publicPool, ...webTools].filter((name) => constrained.includes(name))]
           : advisory ? constrained.filter((name) => advisoryTools?.includes(name)) : constrained);
         activeTools = finalizeActiveTools({
           routedActiveTools: routedTools,
