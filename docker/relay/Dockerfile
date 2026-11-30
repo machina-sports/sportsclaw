@@ -52,7 +52,15 @@ RUN python3 -c "import sys; assert sys.version_info >= (3, 10), f'Python too old
 # The schema bootstrap below requires every default skill, so this must be a
 # release that ships them all: `mma` first appears in 0.42.0.
 ARG SPORTS_SKILLS_VERSION=0.42.0
-RUN pip install --no-cache-dir "sports-skills==${SPORTS_SKILLS_VERSION}" aiohttp
+# [all] brings every skill's own dependencies (FastF1, the nflverse readers, ...).
+# Without them the engine's start-up check finds F1 missing and tries a repair.
+RUN pip install --no-cache-dir "sports-skills[all]==${SPORTS_SKILLS_VERSION}" aiohttp
+
+# The engine uses this environment as it is: it never creates a second one or
+# runs pip here. Any pip that does run is held to the pin.
+ENV SPORTSCLAW_VENV_DIR=/opt/venv
+RUN echo "sports-skills==${SPORTS_SKILLS_VERSION}" > /opt/sportsclaw-constraints.txt
+ENV PIP_CONSTRAINT=/opt/sportsclaw-constraints.txt
 
 # Build-time assertion: the resolver must have installed the exact pin, so a
 # substituted or cached wheel fails the build instead of shipping silently.
