@@ -28,6 +28,8 @@ export const INJECTION_THRESHOLD = 0.5;
 /** At or above this probability a line of a flagged segment is removed. */
 export const LINE_THRESHOLD = 0.85;
 const MAX_LINE_QUESTIONS = 32;
+/** The longest line the line check reads; longer lines are wrapped to this before screening. */
+const LINE_CHARS = 1_000;
 
 export const INJECTION_INSTRUCTIONS =
   "The state holds numbered segments of a web page or search result that an AI sports assistant is reading. " +
@@ -96,7 +98,7 @@ async function lineVerdicts(
     const state: Record<string, string> = {};
     const questions: Record<string, NoulQuestion> = {};
     batch.forEach((l, i) => {
-      state[`line_${i}`] = l.text.slice(0, 1_000);
+      state[`line_${i}`] = l.text;
       questions[`l${i}`] = { type: "noul", instructions: `${LINE_INSTRUCTIONS} Line: line_${i}.` };
     });
     try {
@@ -121,7 +123,16 @@ export interface ScreenOptions {
   client?: Pick<DecisionProvider, "decide">;
 }
 
-export async function screenUntrustedText(text: string, options: ScreenOptions = {}): Promise<ScreenResult> {
+/** Break lines longer than the line check reads, so no part of a line goes unjudged. */
+export function wrapLongLines(text: string): string {
+  return text
+    .split("\n")
+    .map((line) => (line.length <= LINE_CHARS ? line : (line.match(new RegExp(`.{1,${LINE_CHARS}}`, "gs")) ?? []).join("\n")))
+    .join("\n");
+}
+
+export async function screenUntrustedText(input: string, options: ScreenOptions = {}): Promise<ScreenResult> {
+  const text = wrapLongLines(input);
   const segments = segment(text);
   if (!segments.length) return { text, removed: [], removedLines: 0, segments: 0, via: "regex" };
   const env = options.env ?? process.env;
@@ -181,6 +192,11 @@ export async function screenUntrustedText(text: string, options: ScreenOptions =
     drop = lines.length ? ((await lineVerdicts(lines, client, options.abortSignal)) ?? lines.map(() => true)) : [];
   } else {
     drop = lines.map((l) => regexHit(l.text));
+    // A pattern can match a segment across a line break without matching any one line.
+    // Then the whole segment goes: the fallback fails closed, like the line check.
+    for (const i of flaggedSegments) {
+      if (!lines.some((l, k) => l.segment === i && drop[k])) lines.forEach((l, k) => { if (l.segment === i) drop[k] = true; });
+    }
   }
 
   const dropped = new Set(lines.filter((_, k) => drop[k]).map((l) => `${l.segment}:${l.line}`));
@@ -195,9 +211,12 @@ export async function screenUntrustedText(text: string, options: ScreenOptions =
   return { text: kept.join("\n"), ...base };
 }
 
-/** Screen one-line items (e.g. search snippets); returns the indices of items to drop. */
+/**
+ * Screen one-line items (e.g. search snippets); returns the indices of items to drop.
+ * An item is judged on its first LINE_CHARS characters, so callers keep items shorter than that.
+ */
 export async function screenItems(items: string[], options: ScreenOptions = {}): Promise<{ drop: number[]; via: ScreenResult["via"] }> {
-  const flat = items.map((t) => t.replace(/\s+/g, " ").trim() || "-");
+  const flat = items.map((t) => t.replace(/\s+/g, " ").trim().slice(0, LINE_CHARS) || "-");
   const result = await screenUntrustedText(flat.join("\n"), options);
   if (!result.removedLines) return { drop: [], via: result.via };
   const lines = result.text.split("\n");

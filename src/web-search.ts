@@ -117,11 +117,16 @@ const ENTITIES: Record<string, string> = {
   frac12: "½", times: "×", minus: "−", bull: "•",
 };
 
+/** The character for a numeric reference, or undefined when the number is no code point. */
+function codePoint(n: number): string | undefined {
+  return Number.isInteger(n) && n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : undefined;
+}
+
 export function decodeEntities(text: string): string {
   return text
     .replace(/&([a-z]+[0-9]*|#39);/gi, (match, e: string) => ENTITIES[e] ?? ENTITIES[e.toLowerCase()] ?? match)
-    .replace(/&#(\d+);/g, (_, n: string) => String.fromCodePoint(Number(n)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, n: string) => String.fromCodePoint(parseInt(n, 16)));
+    .replace(/&#(\d+);/g, (match, n: string) => codePoint(Number(n)) ?? match)
+    .replace(/&#x([0-9a-f]+);/gi, (match, n: string) => codePoint(parseInt(n, 16)) ?? match);
 }
 
 /** A usable result link: http(s) with a real host (some engines return host-less redirects). */
@@ -135,8 +140,18 @@ export function isUsableUrl(url: unknown): url is string {
   }
 }
 
-function plain(html: string): string {
-  return decodeEntities(html.replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
+/** Control characters, and surrogates that are not part of a pair: neither is text a page should carry. */
+export function cleanText(text: string): string {
+  return text
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, " ")
+    .replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "");
+}
+
+const MAX_TITLE_CHARS = 200;
+const MAX_SNIPPET_CHARS = 500;
+
+function plain(html: string, maxChars = MAX_SNIPPET_CHARS): string {
+  return cleanText(decodeEntities(html.replace(/<[^<>]*>/g, ""))).replace(/\s+/g, " ").trim().slice(0, maxChars);
 }
 
 async function getText(fetchImpl: typeof fetch, url: string, init: RequestInit = {}): Promise<string> {
@@ -159,7 +174,7 @@ async function searxng(query: string, baseUrl: string, fetchImpl: typeof fetch):
   };
   return (data.results ?? [])
     .filter((r) => isUsableUrl(r.url))
-    .map((r) => ({ title: plain(r.title ?? ""), url: r.url as string, snippet: plain(r.content ?? ""), source: "searxng" }));
+    .map((r) => ({ title: plain(r.title ?? "", MAX_TITLE_CHARS), url: r.url as string, snippet: plain(r.content ?? ""), source: "searxng" }));
 }
 
 /** DuckDuckGo's no-JavaScript HTML results page; links arrive wrapped as /l/?uddg=<target>. */
@@ -176,7 +191,7 @@ export function parseDuckDuckGo(html: string): WebResult[] {
     if (target.startsWith("//")) target = `https:${target}`;
     if (!isUsableUrl(target) || /duckduckgo\.com\/y\.js/.test(target)) continue;
     const snippet = block.match(/class="[^"]*result__snippet[^"]*"[^>]*>([\s\S]*?)<\/(?:a|div|span)>/);
-    results.push({ title: plain(link[2]), url: target, snippet: snippet ? plain(snippet[1]) : "", source: "duckduckgo" });
+    results.push({ title: plain(link[2], MAX_TITLE_CHARS), url: target, snippet: snippet ? plain(snippet[1]) : "", source: "duckduckgo" });
   }
   return results;
 }

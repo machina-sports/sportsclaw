@@ -93,6 +93,24 @@ describe("web_fetch", () => {
     for (const ip of ["93.184.216.34", "2606:4700::6810:84e5"]) assert.equal(isBlockedAddress(ip), false, ip);
   });
 
+  it("blocks an inward address in its IPv4-mapped IPv6 spellings, NAT64 and the Azure platform address", async () => {
+    // The URL parser turns [::ffff:169.254.169.254] into the hex form below.
+    assert.equal(new URL("http://[::ffff:169.254.169.254]/").hostname, "[::ffff:a9fe:a9fe]");
+    for (const ip of ["::ffff:a9fe:a9fe", "::ffff:7f00:1", "::ffff:a00:5", "::ffff:127.0.0.1", "64:ff9b::7f00:1",
+      "168.63.129.16", "0.0.0.0", "::", "240.0.0.1", "not-an-address"]) assert.equal(isBlockedAddress(ip), true, ip);
+    for (const ip of ["::ffff:151.101.0.81", "::ffff:9765:51"]) assert.equal(isBlockedAddress(ip), false, ip);
+    const { impl, calls } = router([["", { body: "<main>internal</main>", headers: { "content-type": "text/html" } }]]);
+    for (const url of ["http://[::ffff:127.0.0.1]:9/x", "http://[::ffff:169.254.169.254]/latest/meta-data/"]) {
+      const out = await runWebFetch(url, { fetchImpl: impl });
+      assert.equal(out.ok, false, url);
+    }
+    assert.equal(calls.length, 0, "no request leaves for a blocked literal");
+    const hop = router([["public.example", { status: 302, headers: { location: "http://[::ffff:10.0.0.5]/admin" } }]]);
+    const redirected = await runWebFetch("https://public.example/a", { fetchImpl: hop.impl, lookupImpl: publicLookup });
+    assert.equal(redirected.ok, false);
+    assert.equal(hop.calls.length, 1, "the redirect target is never requested");
+  });
+
   it("refuses hosts that resolve inward and redirects that point inward", async () => {
     const inward = await runWebFetch("https://evil.example/", { lookupImpl: async () => [{ address: "10.1.2.3", family: 4 }] });
     assert.equal(inward.ok, false);
@@ -133,6 +151,30 @@ describe("web_fetch", () => {
     assert.equal(out.via, "reader");
     assert.equal(out.title, "AL MVP");
     assert.equal(calls[0].url, "http://reader.internal/https://stats.example/mvp");
+  });
+
+  it("reads a hostile page in time proportional to its size", () => {
+    for (const piece of ["<", "<!--", "<script ", '<a "', '<p class="x>', "<title>"]) {
+      const started = Date.now();
+      htmlToText(piece.repeat(Math.floor(2_000_000 / piece.length)));
+      assert.ok(Date.now() - started < 3_000, `${JSON.stringify(piece)} took ${Date.now() - started} ms`);
+    }
+  });
+
+  it("bounds the title, drops control characters, and survives a bad character reference", async () => {
+    const html = `<html><head><title>${"A".repeat(300_000)}</title></head><body><main>
+      <p>Judge hit\u0001 53 &#99999999999; home runs &#x41; &lt;ok&gt;</p></main></body></html>`;
+    const { impl } = router([["stats.example", { body: html, headers: { "content-type": "text/html" } }]]);
+    const out = await runWebFetch("https://stats.example/x", { fetchImpl: impl, lookupImpl: publicLookup });
+    assert.equal(out.ok, true);
+    assert.equal(out.title.length, 200);
+    assert.equal(out.content, "Judge hit 53 &#99999999999; home runs A <ok>");
+  });
+
+  it("keeps text around a '<' that opens no tag, and hides an element that never closes", () => {
+    assert.equal(htmlToText("<p>Margin < 3 points and > 1</p>").text, "Margin < 3 points and > 1");
+    assert.equal(htmlToText("<p>shown</p><script>var hidden = 1;").text, "shown");
+    assert.equal(htmlToText("<!-- note --><div>a</div><!-- unclosed <p>gone</p>").text, "a");
   });
 
   it("keeps quoted attributes containing '>' out of the text", () => {
