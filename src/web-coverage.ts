@@ -86,4 +86,24 @@ export const DATA_TOOLS_FIRST_MESSAGE =
   "Not searched: call the sports data tools offered this turn first. Use the web only " +
   "for what they cannot serve, after you have called them.";
 
+/**
+ * What a web tool call contributed to the answer: evidence, a source that
+ * failed, or nothing because the call was refused before any request (the
+ * data-tools-first gate, the per-turn limits). Undefined for other tools.
+ */
+export function webToolOutcome(toolName: string, output: unknown): "evidence" | "failed" | "not_run" | undefined {
+  if (toolName !== "web_search" && toolName !== "web_fetch") return undefined;
+  let value = output;
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return "failed";
+    }
+  }
+  const result = (value ?? {}) as { found?: unknown; ok?: unknown; not_run?: unknown };
+  if (result.not_run === true) return "not_run";
+  return result.found === true || result.ok === true ? "evidence" : "failed";
+}
+
 export const CITATION_RULE = "Give each figure you take from the web with its source link in your answer.";

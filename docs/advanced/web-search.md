@@ -41,6 +41,18 @@ Results and pages are cached on disk for 30 minutes.
   Matching lines are replaced with a marker, the answer carries a security notice, and the event
   is logged. The screen uses a decision model when one is configured, and pattern matching otherwise.
 
+## With a decision evidence verifier
+
+If you verify answers with the Jev or Gemini evidence verifier, it only accepts outputs of tools you
+have listed as public. `web_search` and `web_fetch` are not on that list unless you add them:
+
+```bash
+export SPORTSCLAW_EVIDENCE_PUBLIC_TOOLS='["nba_get_scoreboard","web_search","web_fetch"]'
+```
+
+Until you do, an answer that used a web result is not verified. A web call that was refused before
+any request (data tools first, or the per-turn limits) does not count either way.
+
 ## Settings
 
 | Variable | Values | Default |
