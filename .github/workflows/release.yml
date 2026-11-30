@@ -1,0 +1,153 @@
+name: Release
+
+# One release, one approval. A pushed version tag is verified and packed with no
+# secrets; the jobs that publish wait on the `release` environment, whose
+# required reviewer approves the run. See RELEASING.md.
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  # Release a tag that already exists (for example one pushed before this
+  # workflow did): run from main and name the tag.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to release, e.g. v0.33.0"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+  PACKAGE: sportsclaw-engine-core
+
+jobs:
+  verify:
+    name: Verify and pack
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+      - name: Tag, package version and main must agree
+        id: version
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          test "$TAG" = "v${version}" || { echo "tag $TAG does not match package.json ${version}"; exit 1; }
+          test "$(node -p "require('./package.json').name")" = "$PACKAGE"
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor HEAD origin/main || { echo "$TAG is not on main"; exit 1; }
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+      - run: npm ci
+      - run: npm run build
+      - name: Install FFmpeg for media contract tests
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Run all node:test files
+        run: node --test test/*.test.mjs
+      - name: Smoke test
+        run: node test/ci-smoke.mjs
+      - name: Pack once
+        run: |
+          mkdir release
+          npm pack --pack-destination release
+          (cd release && sha256sum ./*.tgz > SHA256SUMS && cat SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+
+  publish-npm:
+    name: Publish to npm
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing: no stored token
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+      - name: Trusted publishing needs a current npm
+        run: npm install -g npm@latest
+      - name: Publish the packed artifact
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          (cd release && sha256sum --check --strict SHA256SUMS)
+          if npm view "${PACKAGE}@${VERSION}" version >/dev/null 2>&1; then
+            echo "${PACKAGE}@${VERSION} is already on npm; nothing to publish."
+            exit 0
+          fi
+          npm publish release/*.tgz --access public
+
+  github-release:
+    name: GitHub release
+    needs: [verify, publish-npm]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - name: Create the release, or attach the package to an existing one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" release/*.tgz release/SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" release/*.tgz release/SHA256SUMS --repo "$GITHUB_REPOSITORY" \
+              --title "${PACKAGE} ${VERSION}" --generate-notes --verify-tag
+          fi
+
+  relay-image:
+    name: Relay image
+    # No environment of its own: it runs only after the approved publish job, so
+    # one approval covers the release, and it can be re-run alone if the build fails.
+    needs: [verify, publish-npm]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+      - name: Revision of the tagged commit
+        run: echo "REVISION=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./docker/relay/Dockerfile
+          push: true
+          build-args: |
+            SPORTSCLAW_BUILD_REVISION=${{ env.REVISION }}
+          tags: |
+            ${{ secrets.REGISTRY_URL }}/sportsclaw-relay:${{ env.TAG }}
+            ${{ secrets.REGISTRY_URL }}/sportsclaw-relay:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
