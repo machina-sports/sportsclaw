@@ -47,6 +47,7 @@ export const DEFAULT_SPORT_SKILLS = [
   "cricket",
   "volleyball",
   "xctf",
+  "mma",
 ] as const;
 
 /** Sports available on request but not installed by default. */
@@ -75,24 +76,25 @@ export const DEFAULT_SKILLS = [
 // ---------------------------------------------------------------------------
 
 export const SKILL_DESCRIPTIONS: Record<string, string> = {
-  football: "Football (soccer) — Transfermarkt & FBref data across 13 leagues",
-  nfl: "NFL — scores, standings, rosters, play-by-play via ESPN",
-  nba: "NBA — scores, standings, rosters, play-by-play via ESPN",
-  nhl: "NHL — scores, standings, rosters, play-by-play via ESPN",
-  mlb: "MLB — scores, standings, rosters, play-by-play via ESPN",
-  wnba: "WNBA — scores, standings, rosters, play-by-play via ESPN",
-  tennis: "Tennis — ATP & WTA scores, rankings, player profiles via ESPN",
-  cfb: "College Football — NCAA Division I FBS via ESPN",
-  cbb: "College Basketball — NCAA Division I via ESPN",
-  golf: "Golf — PGA Tour, LPGA, DP World Tour via ESPN",
+  football: "Football (soccer) — 33 leagues and cups: scores, standings, lineups, xG, transfers, top scorers via ESPN, Understat, FPL & Transfermarkt",
+  nfl: "NFL — scores, standings, rosters, play-by-play via ESPN; EPA, Next Gen Stats & snap counts via nflverse",
+  nba: "NBA — scores, standings, rosters, play-by-play via ESPN; advanced stats, lineups & clutch via NBA Stats",
+  nhl: "NHL — scores, standings, rosters, play-by-play via ESPN; 5-on-5, shot-attempt & per-60 reports via the NHL stats site",
+  mlb: "MLB — scores, standings, rosters, play-by-play via ESPN; pitch-level data & Statcast leaderboards via MLB Stats & Baseball Savant",
+  wnba: "WNBA — scores, standings, rosters, play-by-play via ESPN; league player & team dashboards via WNBA Stats",
+  tennis: "Tennis — ATP & WTA scores, rankings, player profiles and season results across tournaments via ESPN",
+  cfb: "College Football — FBS & FCS scores, rankings, standings and season leaders via ESPN",
+  cbb: "College Basketball — Division I scores, rankings, bracket, season leaders and four factors via ESPN",
+  golf: "Golf — PGA Tour, LPGA, DP World Tour leaderboards via ESPN; PGA Tour strokes gained",
   f1: "Formula 1 — race results, lap timing, strategy via FastF1",
   cricket: "Cricket — live scores via ESPN + historical data via Cricsheet",
   volleyball: "Volleyball — Dutch leagues & national teams via Nevobo",
   xctf: "Cross Country & Track — NCAA results via TFRRS & The Stride Report",
+  mma: "MMA (UFC) — events, fight results and fight stats (strikes, takedowns, control) via ESPN, Wikipedia fallback",
   kalshi: "Kalshi — CFTC-regulated prediction markets & event contracts",
   polymarket: "Polymarket — decentralized prediction markets & odds",
   news: "Sports News — headlines & articles via RSS feeds & Google News",
-  metadata: "Metadata — team & player visual assets (logos, badges) via TheSportsDB",
+  metadata: "Metadata — team & player facts and logos via Wikidata & TheSportsDB",
   betting: "Betting Analysis — odds conversion, de-vigging, edge detection, Kelly criterion",
   markets: "Markets — unified prediction market dashboard connecting ESPN with Kalshi & Polymarket",
 };

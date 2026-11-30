@@ -1,0 +1,13 @@
+# Local SearXNG for development and evals:
+#   SEARXNG_SECRET=$(openssl rand -hex 32) docker compose -f docker/searxng/docker-compose.yml up -d
+#   export SPORTSCLAW_SEARXNG_URL=http://127.0.0.1:8888
+services:
+  searxng:
+    image: searxng/searxng:2026.11.12-de722ab1b@sha256:0b104e2e1117b0ca83a36f3ac6ecda7d9ee948ccea6ead74750a03e1b856229a
+    ports:
+      - "127.0.0.1:8888:8080"
+    environment:
+      - SEARXNG_SECRET=${SEARXNG_SECRET:?set SEARXNG_SECRET}
+    volumes:
+      - ./k8s/settings.yml:/etc/searxng/settings.yml:ro
+    restart: unless-stopped

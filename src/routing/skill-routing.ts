@@ -27,10 +27,12 @@ import type {
 } from "../types.js";
 
 const DEFAULT_MODEL = "jev-1.13.0";
+const DEFAULT_GEMINI_MODEL = "gemini-decision-1";
 const DEFAULT_TIMEOUT_MS = 8_000;
 const MIN_TIMEOUT_MS = 250;
 const MAX_TIMEOUT_MS = 60_000;
 const MODEL_PATTERN = /^jev-\d+\.\d+\.\d+$/;
+const GEMINI_MODEL_PATTERN = /^gemini-decision-[a-z0-9][a-z0-9.-]*$/;
 /** One exact tool name: no wildcard, blank or whitespace. */
 const TOOL_NAME_PATTERN = /^[A-Za-z0-9_-]+$/;
 
@@ -84,7 +86,7 @@ export function resolveSkillRoutingSettings(
     "provider",
     config?.provider,
     env.SPORTSCLAW_ROUTING_PROVIDER,
-    ["generative", "jev"] as const,
+    ["generative", "jev", "gemini"] as const,
     "generative"
   );
   const dataPolicy = pick(
@@ -98,9 +100,10 @@ export function resolveSkillRoutingSettings(
   // Explicit config wins; the environment pins a hosted model without a config rewrite.
   const rawModel: unknown =
     config?.model !== undefined ? config.model : env.SPORTSCLAW_ROUTING_MODEL || undefined;
-  let model = DEFAULT_MODEL;
+  const gemini = provider === "gemini";
+  let model = gemini ? DEFAULT_GEMINI_MODEL : DEFAULT_MODEL;
   if (rawModel !== undefined) {
-    if (typeof rawModel === "string" && MODEL_PATTERN.test(rawModel)) model = rawModel;
+    if (typeof rawModel === "string" && (gemini ? GEMINI_MODEL_PATTERN : MODEL_PATTERN).test(rawModel)) model = rawModel;
     else diagnostics.push("invalid_model");
   }
 
@@ -200,10 +203,39 @@ export function buildSkillCandidates(
   });
 }
 
+/**
+ * What each installed skill covers, from its sports-skills SKILL.md. A skill ID
+ * alone misleads a decision model: "football" is soccer here, and Gemini
+ * Decisions sent NFL questions to it when candidates carried only the ID.
+ */
+const SKILL_SUBJECTS: Record<string, string> = {
+  betting: "betting math (odds conversion, de-vigging, edges, Kelly, parlays) for any sport",
+  cbb: "NCAA college basketball",
+  cfb: "NCAA college football",
+  cricket: "cricket",
+  f1: "Formula 1 motor racing",
+  football: "soccer (association football): Premier League, La Liga, Bundesliga, Serie A, Ligue 1, MLS, Champions League, World Cup",
+  golf: "golf: PGA Tour, LPGA, DP World Tour",
+  kalshi: "Kalshi prediction-market prices",
+  markets: "prediction-market dashboards and odds comparison across Kalshi and Polymarket",
+  metadata: "team logos, player photos, stadium and league info (TheSportsDB)",
+  mlb: "MLB baseball",
+  nba: "NBA basketball",
+  news: "sports news headlines and articles for any sport",
+  nfl: "NFL professional American football",
+  nhl: "NHL ice hockey",
+  polymarket: "Polymarket prediction-market prices",
+  tennis: "ATP and WTA tennis",
+  volleyball: "Dutch volleyball (Nevobo)",
+  wnba: "WNBA basketball",
+  xctf: "NCAA cross country and track & field athletes (TFRRS)",
+};
+
 function describeSkill(skill: string, operations: readonly string[]): string {
+  const subject = SKILL_SUBJECTS[skill] ? `: ${SKILL_SUBJECTS[skill]}` : "";
   return operations.length > 0
-    ? `Sports data skill "${skill}". Available operations: ${operations.join(", ")}.`
-    : `Sports data skill "${skill}". No operation names published.`;
+    ? `Sports data skill "${skill}"${subject}. Available operations: ${operations.join(", ")}.`
+    : `Sports data skill "${skill}"${subject}. No operation names published.`;
 }
 
 // ---------------------------------------------------------------------------
@@ -290,11 +322,12 @@ export async function routeSkillsWithJev(
 ): Promise<RouteOutcome> {
   const startedAt = Date.now();
   const elapsed = () => Date.now() - startedAt;
+  const decisionSource = settings.provider === "gemini" ? "gemini" : "jev";
 
   if (settings.diagnostics.length > 0) {
     // A misconfigured decision router is reported, not quietly replaced by the
     // generative one the caller opted out of.
-    return refusal({ status: "unavailable", source: "jev", reasonCode: settings.diagnostics[0], latencyMs: elapsed() });
+    return refusal({ status: "unavailable", source: decisionSource, reasonCode: settings.diagnostics[0], latencyMs: elapsed() });
   }
 
   const deterministic = deterministicSkillMatch(input.prompt, input.installedSkills);
@@ -312,7 +345,7 @@ export async function routeSkillsWithJev(
   let router: CapabilityRouter;
   try {
     router = new CapabilityRouter({
-      provider: "jev",
+      provider: decisionSource,
       dataPolicy: settings.dataPolicy,
       model: settings.model,
       timeoutMs: settings.timeoutMs,
@@ -326,7 +359,7 @@ export async function routeSkillsWithJev(
       ...(settings.env ? { env: settings.env } : {}),
     });
   } catch {
-    return refusal({ status: "unavailable", source: "jev", reasonCode: "invalid_config", latencyMs: elapsed() });
+    return refusal({ status: "unavailable", source: decisionSource, reasonCode: "invalid_config", latencyMs: elapsed() });
   }
 
   const outcome = await router.route(
@@ -357,7 +390,7 @@ export async function routeSkillsWithJev(
         selectedSkills: [],
         mode: "focused",
         confidence: outcome.confidence ?? 0,
-        reason: `Jev routing: ${outcome.reasonCode}`,
+        reason: `${routingLabel(settings)} routing: ${outcome.reasonCode}`,
         needsClarification: false,
       },
       meta: legacyMeta(meta),
@@ -377,11 +410,16 @@ export async function routeSkillsWithJev(
       // Legacy confidence for the existing gates. The model's own number, when
       // there is one; a rule decision reports no model confidence in `routing`.
       confidence: outcome.confidence ?? 0.95,
-      reason: `Jev routing: ${outcome.reasonCode}`,
+      reason: `${routingLabel(settings)} routing: ${outcome.reasonCode}`,
       needsClarification: false,
     },
     meta: legacyMeta(meta),
   };
+}
+
+/** Reason prefix naming the decision provider the operator configured. */
+function routingLabel(settings: ResolvedSkillRoutingSettings): string {
+  return settings.provider === "gemini" ? "Gemini" : "Jev";
 }
 
 function refusal(routing: SkillRoutingMeta): RouteOutcome {
@@ -390,7 +428,7 @@ function refusal(routing: SkillRoutingMeta): RouteOutcome {
       selectedSkills: [],
       mode: "ambiguous",
       confidence: 0,
-      reason: `Jev routing ${routing.status}: ${routing.reasonCode}`,
+      reason: `${routing.source === "gemini" ? "Gemini" : "Jev"} routing ${routing.status}: ${routing.reasonCode}`,
       needsClarification: routing.status === "clarify",
     },
     meta: legacyMeta(routing),

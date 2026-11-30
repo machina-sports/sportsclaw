@@ -46,6 +46,7 @@ import {
 } from "./shared.js";
 import { gameSubscriptionStore } from "../game-subscriptions.js";
 import { GameAlertService, publishGameEvent } from "../game-alerts.js";
+import { createAlertJudge } from "../alert-worthiness.js";
 import { detectGameEvents, normalizeScoreboard } from "../game-events.js";
 import { executePythonBridge } from "../tools.js";
 import type { GameState, sportsclawConfig } from "../types.js";
@@ -120,6 +121,7 @@ function startDiscordGameAlertLoop(
   const service = new GameAlertService({
     store: gameSubscriptionStore,
     platform: "discord",
+    judge: createAlertJudge(),
     deliver: async (target, text) => {
       try {
         const ch = await client.channels.fetch(target.chatId);

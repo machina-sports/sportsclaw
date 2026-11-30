@@ -12,6 +12,7 @@
  */
 
 import type { GameEvent, GameState, GameSubscription, GameEventType } from "./types.js";
+import type { AlertJudge } from "./alert-worthiness.js";
 import { GameSubscriptionStore } from "./game-subscriptions.js";
 import { relayManager } from "./relay.js";
 
@@ -33,6 +34,8 @@ export interface GameAlertServiceDeps {
   now?: () => number;
   /** When set, only deliver to subscribers on this platform (per-listener loops). */
   platform?: GameSubscription["platform"];
+  /** Optional alert-worthiness judge for score events (see alert-worthiness.ts). */
+  judge?: AlertJudge;
 }
 
 /** Render a deterministic, zero-LLM alert line for an event. */
@@ -109,6 +112,17 @@ export class GameAlertService {
     if (!this.firstSeen(event)) return;
     const subs = await this.resolveSubscribers(event.state);
     if (subs.length === 0) return;
+
+    // Kickoffs and finals always go out; score events may be judged first.
+    if (this.deps.judge && (event.type === "score_change" || event.type === "lead_change")) {
+      const judgement = await this.deps.judge(event);
+      console.error(`[sportsclaw] alert_decision ${JSON.stringify({
+        gameId: event.gameId, type: event.type, score: event.scoreSignature, detail: event.state.detail ?? null,
+        mode: judgement.mode, level: judgement.level, deliver: judgement.deliver, reason: judgement.reason,
+        subscribers: subs.length,
+      })}`);
+      if (!judgement.deliver) return;
+    }
 
     for (const sub of subs) {
       let text: string;

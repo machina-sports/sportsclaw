@@ -25,6 +25,8 @@
  * SPORTSCLAW_SLIP_JEV_DATA_POLICY=cloud_allowed and no native-only route is
  * configured (SPORTSCLAW_WATCH_INTENT_NATIVE_CONFIG or
  * SPORTSCLAW_SLIP_NATIVE_ONLY). Every refusal is final: no generative fallback.
+ * SPORTSCLAW_SLIP_DECISION_PROVIDER=gemini asks Google's Gemini Decisions
+ * (gemini-decision-1) instead of Jev, behind the same gates and policy.
  */
 
 import {
@@ -35,6 +37,7 @@ import {
   type DecisionReasonCode,
   type DecisionTransport,
 } from "./decision-client.js";
+import { GeminiDecisionClient } from "./gemini-decision-client.js";
 import { decide } from "./inference/decide.js";
 import type { InferenceContext } from "./inference/receipt.js";
 import {
@@ -49,6 +52,9 @@ import {
 export const SLIP_DECISION_CONTRACT = "slip-decision-v1";
 /** Pinned for this consumer only; the generic client default is unchanged. */
 export const SLIP_DECISION_MODEL = "jev-1.14.0";
+export const SLIP_GEMINI_DECISION_MODEL = "gemini-decision-1";
+/** "jev" (default) or "gemini". The enable and JEV-named consent gates apply to both. */
+export const SLIP_DECISION_PROVIDER_ENV = "SPORTSCLAW_SLIP_DECISION_PROVIDER";
 export const SLIP_ENABLED_ENV = "SPORTSCLAW_SLIP_ENABLED";
 export const SLIP_JEV_DATA_POLICY_ENV = "SPORTSCLAW_SLIP_JEV_DATA_POLICY";
 export const SLIP_NATIVE_ONLY_ENV = "SPORTSCLAW_SLIP_NATIVE_ONLY";
@@ -259,6 +265,9 @@ export async function runSlipDecision(body: unknown, options: SlipDecisionOption
   const env = options.env ?? process.env;
   if (!slipDecisionsEnabled(env)) return failure("disabled");
   if (options.abortSignal?.aborted) return failure("aborted");
+  const provider = env[SLIP_DECISION_PROVIDER_ENV] || "jev";
+  if (provider !== "jev" && provider !== "gemini") return failure("disabled");
+  const expectedModel = provider === "gemini" ? SLIP_GEMINI_DECISION_MODEL : SLIP_DECISION_MODEL;
   const request = parseRequest(body);
   if (!request) return failure("invalid_request");
   const { text, proposal, context } = request;
@@ -274,13 +283,14 @@ export async function runSlipDecision(body: unknown, options: SlipDecisionOption
     const remaining = deadline - Date.now();
     if (remaining < DECISION_LIMITS.minTimeoutMs) return { ok: false, reasonCode: "timeout" };
     try {
-      const client = new JevDecisionClient({
-        dataPolicy: "cloud_allowed",
-        model: SLIP_DECISION_MODEL,
+      const clientConfig = {
+        dataPolicy: "cloud_allowed" as const,
+        model: expectedModel,
         timeoutMs: Math.min(remaining, DECISION_LIMITS.maxTimeoutMs),
         transport: options.transport,
         env,
-      });
+      };
+      const client = provider === "gemini" ? new GeminiDecisionClient(clientConfig) : new JevDecisionClient(clientConfig);
       const result = await decide(
         { purpose: "slip_decision", onReceipt: options.onReceipt },
         client,
@@ -289,7 +299,7 @@ export async function runSlipDecision(body: unknown, options: SlipDecisionOption
       );
       if (!result.ok) return { ok: false, reasonCode: reasonOf(result.reasonCode) };
       const answer = result.answers.slip;
-      if (result.model !== SLIP_DECISION_MODEL || answer?.type !== "choice") return { ok: false, reasonCode: "invalid_response" };
+      if (result.model !== expectedModel || answer?.type !== "choice") return { ok: false, reasonCode: "invalid_response" };
       const decided =
         answer.choice !== CLARIFY &&
         answer.confidence >= SLIP_DECISION_POLICY.minConfidence &&

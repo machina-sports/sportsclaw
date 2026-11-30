@@ -72,6 +72,12 @@ from artifact_contract import (
     parse_artifact_turn_input,
     parse_artifact_turn_result,
 )
+from market_contract import (
+    MARKET_TURN_CONTRACT,
+    market_cards_enabled,
+    parse_market_turn_input,
+    parse_market_turn_result,
+)
 from slip_contract import (
     TURN_CONTRACT as SLIP_TURN_CONTRACT,
     parse_slip_turn_input,
@@ -244,13 +250,24 @@ def query_guard(handler):
                     raise ValueError("artifact requires history_mode caller with history")
                 if parse_artifact_turn_input(body["artifact"]) is None:
                     raise ValueError("invalid artifact")
+            if "market" in body:
+                # Opt-in market-turn-v1: caller history only, independent of slip and artifact.
+                if body.get("history_mode") != "caller" or "history" not in body:
+                    raise ValueError("market requires history_mode caller with history")
+                if parse_market_turn_input(body["market"]) is None:
+                    raise ValueError("invalid market")
+            if "steps" in body and body["steps"] != {"contract": RUN_STEPS_CONTRACT}:
+                # Opt-in run-steps-v1: the relay lists the run's finished tool calls itself.
+                raise ValueError("invalid steps")
         except (ValueError, TypeError) as error:
             return web.json_response({"status": False, "error": str(error)}, status=400)
-        # Server environment only: a request body can never enable slips or artifacts.
+        # Server environment only: a request body can never enable slips, artifacts or market cards.
         if "slip" in body and not slip_enabled():
             return web.json_response({"status": False, "error": "slip contract unavailable"}, status=503)
         if "artifact" in body and not artifacts_enabled():
             return web.json_response({"status": False, "error": "artifact contract unavailable"}, status=503)
+        if "market" in body and not market_cards_enabled():
+            return web.json_response({"status": False, "error": "market contract unavailable"}, status=503)
         app = request.app
         # No await between inspection and increment: admission is atomic on the event loop.
         if app.get("active_queries", 0) >= MAX_QUERY_CONCURRENCY:
@@ -300,6 +317,8 @@ async def capabilities(request):
             # response is still acknowledged per request by its input hash.
             **({"slip_contract": SLIP_TURN_CONTRACT} if slip_enabled() else {}),
             **({"artifact_contract": ARTIFACT_TURN_CONTRACT} if artifacts_enabled() else {}),
+            **({"market_contract": MARKET_TURN_CONTRACT} if market_cards_enabled() else {}),
+            "steps_contract": RUN_STEPS_CONTRACT,
         })
     except Exception:
         return web.json_response({"status": False, "error": "capability discovery unavailable"}, status=503)
@@ -536,6 +555,14 @@ async def query_stream(request: web.Request) -> web.StreamResponse:
         # Same rule for artifacts: no per-response acknowledgement on a stream.
         return web.json_response(
             {"status": False, "error": "artifact is only supported on /api/query/sync"}, status=400)
+    if "market" in body:
+        # Same rule for market cards: no per-response acknowledgement on a stream.
+        return web.json_response(
+            {"status": False, "error": "market is only supported on /api/query/sync"}, status=400)
+    if "steps" in body:
+        # The stream already carries every progress event; the summary is a sync acknowledgement.
+        return web.json_response(
+            {"status": False, "error": "steps is only supported on /api/query/sync"}, status=400)
     if "history" in body:
         # A stream has no per-response contract ack, so a caller could not tell
         # whether this replica honored the history. Refuse rather than drop it.
@@ -559,7 +586,7 @@ async def query_stream(request: web.Request) -> web.StreamResponse:
     cmd = _build_cmd(body)
     env = _build_env(body)
 
-    log(f"stream: user={user_id} prompt={prompt[:80]}")
+    log(f"stream: request prompt_chars={len(prompt)}")
 
     response = web.StreamResponse(
         status=200,
@@ -652,18 +679,17 @@ async def query_sync(request: web.Request) -> web.Response:
     slip_input = body.get("slip")
     # Validated by query_guard. Artifact titles and HTML never reach the logs.
     artifact_input = body.get("artifact")
+    # Validated by query_guard. Market questions and prices never reach the logs.
+    market_input = body.get("market")
 
-    if slip_input is None:
-        log(f"sync: user={user_id} prompt={prompt[:80]}")
-    else:
-        log(f"sync: slip request prompt_chars={len(prompt)}")
+    log(f"sync: request prompt_chars={len(prompt)} caller_history={'history' in body}")
 
     try:
         stdout_bytes, stderr_bytes, returncode = await buffered(cmd, env, timeout, stdin)
         elapsed_ms = int((time.monotonic() - started_at) * 1000)
 
         stdout_text = stdout_bytes.decode() if stdout_bytes else ""
-        stderr_text = stderr_bytes.decode().strip() if stderr_bytes else ""
+
 
         log(f"sync: stdout={len(stdout_bytes)} bytes, "
             f"stderr={len(stderr_bytes)} bytes, "
@@ -673,6 +699,7 @@ async def query_sync(request: web.Request) -> web.Response:
         result_text = None
         result_events = []
         manifest_events = []
+        steps = [] if "steps" in body else None
         error_text = None
         images = []
         videos = []
@@ -697,6 +724,10 @@ async def query_sync(request: web.Request) -> web.Response:
                     error_text = event.get("error", "Unknown error")
                 elif etype == "manifest":
                     manifest_events.append(event)
+                elif etype == "tool_finish" and steps is not None and len(steps) < MAX_RUN_STEPS:
+                    step = _run_step(event)
+                    if step is not None:
+                        steps.append(step)
                 elif etype == "image":
                     images.append({
                         "data": event.get("data", ""),
@@ -779,6 +810,31 @@ async def query_sync(request: web.Request) -> web.Response:
                 "elapsed_ms": elapsed_ms,
             }, status=502)
 
+        # A requested market turn needs exactly one native result echoing this
+        # request's nonce; unrequested market cards are never passed through.
+        market_result = None
+        if result_text is not None and market_input is not None:
+            if len(result_events) == 1:
+                market_result = parse_market_turn_result(result_events[0].get("market"), market_input)
+            if market_result is None:
+                log("sync: market acknowledgement missing or invalid")
+                return web.json_response({
+                    "status": False,
+                    "error": "market acknowledgement missing or invalid",
+                    "user_id": user_id,
+                    "elapsed_ms": elapsed_ms,
+                }, status=502)
+            outcome = f"cards={len(market_result['markets'])}" if market_result["markets"] else (market_result["reasonCode"] or "none")
+            log(f"sync: market {outcome}")
+        elif any("market" in event for event in result_events):
+            log("sync: unrequested market result refused")
+            return web.json_response({
+                "status": False,
+                "error": "unrequested market result",
+                "user_id": user_id,
+                "elapsed_ms": elapsed_ms,
+            }, status=502)
+
         if result_text is not None:
             resp = {
                 "status": True,
@@ -798,6 +854,11 @@ async def query_sync(request: web.Request) -> web.Response:
                 verification = _report_verification(manifest_events)
                 if verification is not None:
                     resp["report_verification"] = verification
+            if market_result is not None:
+                resp["market"] = market_result
+            if "steps" in body:
+                resp["steps"] = {"contract": RUN_STEPS_CONTRACT, "steps": steps}
+                log(f"sync: {len(resp['steps']['steps'])} step(s)")
             if images:
                 resp["images"] = images
                 log(f"sync: returning {len(images)} image(s)")
@@ -1013,8 +1074,31 @@ def _report_verification(manifest_events: list) -> dict | None:
     return {"outcome": outcome, "flagged_claim_count": len(claims)}
 
 
+RUN_STEPS_CONTRACT = "run-steps-v1"
+_STEP_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+MAX_RUN_STEPS = 50
+MAX_STEP_MS = 24 * 60 * 60 * 1000
+
+
+def _run_step(event: dict) -> dict | None:
+    """Keep only display metadata from a valid tool finish event."""
+    name, skill = event.get("toolName"), event.get("skillName")
+    duration, success = event.get("durationMs"), event.get("success")
+    if not isinstance(name, str) or not _STEP_NAME.fullmatch(name) or type(success) is not bool:
+        return None
+    # Booleans are never numbers; NaN and infinity fail the range check.
+    if isinstance(duration, bool) or not isinstance(duration, (int, float)) or not 0 <= duration <= MAX_STEP_MS:
+        return None
+    return {
+        "toolName": name,
+        "skillName": skill if isinstance(skill, str) and _STEP_NAME.fullmatch(skill) else None,
+        "durationMs": int(round(duration)),
+        "success": success,
+    }
+
+
 def _build_stdin(body: dict) -> bytes | None:
-    """Caller history (with its images and opt-in slip/artifact) rides on the child's stdin, never argv, the environment or logs."""
+    """Caller history (with its images and opt-in slip/artifact/market) rides on the child's stdin, never argv, the environment or logs."""
     if body.get("history") is None:
         return None
     payload = {"history": body["history"]}
@@ -1024,6 +1108,8 @@ def _build_stdin(body: dict) -> bytes | None:
         payload["slip"] = body["slip"]
     if body.get("artifact") is not None:
         payload["artifact"] = body["artifact"]
+    if body.get("market") is not None:
+        payload["market"] = body["market"]
     return json.dumps(payload).encode()
 
 

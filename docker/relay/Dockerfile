@@ -49,7 +49,9 @@ RUN python3 -c "import sys; assert sys.version_info >= (3, 10), f'Python too old
 # sports-skills is pinned exactly: an unpinned install floats to whatever PyPI
 # serves at build time, so two builds of the same commit could ship different
 # tool catalogs. Override with --build-arg SPORTS_SKILLS_VERSION=x.y.z.
-ARG SPORTS_SKILLS_VERSION=0.31.0
+# The schema bootstrap below requires every default skill, so this must be a
+# release that ships them all: `mma` first appears in 0.42.0.
+ARG SPORTS_SKILLS_VERSION=0.42.0
 RUN pip install --no-cache-dir "sports-skills==${SPORTS_SKILLS_VERSION}" aiohttp
 
 # Build-time assertion: the resolver must have installed the exact pin, so a
@@ -88,6 +90,7 @@ COPY docker/relay/decision_api.py /opt/sportsclaw/decision_api.py
 COPY docker/relay/watch_intent_api.py /opt/sportsclaw/watch_intent_api.py
 COPY docker/relay/slip_contract.py /opt/sportsclaw/slip_contract.py
 COPY docker/relay/artifact_contract.py /opt/sportsclaw/artifact_contract.py
+COPY docker/relay/market_contract.py /opt/sportsclaw/market_contract.py
 COPY docker/relay/skills_catalog.py /opt/sportsclaw/skills_catalog.py
 COPY docker/relay/highlights_jobs.py /opt/sportsclaw/highlights_jobs.py
 COPY docker/relay/entrypoint.sh /opt/sportsclaw/entrypoint.sh

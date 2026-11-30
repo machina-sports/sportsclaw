@@ -1,0 +1,52 @@
+# SearXNG for SportsClaw web_search: internal-only metasearch, reached by the
+# relay pods over the cluster network. Never expose it publicly — open
+# instances get abused and the upstream engines then block them.
+use_default_settings: true
+
+general:
+  instance_name: "sportsclaw-search"
+  enable_metrics: false
+
+search:
+  safe_search: 0
+  default_lang: "en"
+  # The engine calls /search?format=json.
+  formats:
+    - html
+    - json
+
+server:
+  # SEARXNG_SECRET (from the secret) overrides this placeholder at start.
+  secret_key: "change-me-via-SEARXNG_SECRET"
+  # Rate limiting is for public instances; this one only serves the relay.
+  limiter: false
+  public_instance: false
+  image_proxy: false
+  method: "GET"
+
+outgoing:
+  # Keep a slow upstream engine from holding an agent turn.
+  request_timeout: 4.0
+  max_request_timeout: 8.0
+
+engines:
+  # Several general engines spread the load: when one rate-limits this
+  # instance's IP, the others still answer. This release ships most of them
+  # off or inactive.
+  - name: google
+    disabled: false
+  - name: bing
+    disabled: false
+  - name: yahoo
+    disabled: false
+  - name: qwant
+    disabled: false
+  - name: mojeek
+    disabled: false
+    inactive: false
+  - name: startpage
+    disabled: false
+    inactive: false
+  # This release returns Brave results as host-less redirect links.
+  - name: brave
+    disabled: true

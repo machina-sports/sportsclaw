@@ -90,8 +90,12 @@ const BASE_SKILL_ALIASES: Record<string, string[]> = {
   golf: ["pga tour", "lpga", "ryder cup"],
   volleyball: ["nevobo"],
   xctf: ["tfrrs"],
+  mma: ["ufc", "mixed martial arts", "contender series"],
   metadata: ["thesportsdb"],
 };
+
+/** Skills whose name is a word other installed sports also use ("football"). */
+const SHARED_WORD_SKILLS: Record<string, string[]> = { football: ["cfb", "nfl"] };
 
 const SKILL_ALIASES: Record<string, string[]> = { ...BASE_SKILL_ALIASES };
 for (const [skill, teams] of Object.entries(TEAM_ALIASES)) {
@@ -300,6 +304,7 @@ async function runLlmRouter(
         "You route sports queries to tool skill domains.",
         "Return STRICT JSON only. No markdown, no prose.",
         "Choose only from allowed skills. Keep selection minimal.",
+        "Return an empty selected_skills only when the prompt names a sport no allowed skill covers (e.g. boxing, rugby, esports). When the sport is not named, choose the most likely skill.",
         "If one sport is explicit, mode must be focused.",
         "If prompt is broad/vague, mode may be ambiguous.",
         "Also classify the query intent as one of: live_scores, standings, schedule, odds, best_bets, player_stats, team_stats, news, roster, analysis, prediction, ambiguous.",
@@ -396,11 +401,17 @@ export async function routePromptToSkills(input: RouteInput): Promise<RouteOutco
   const helperSkills = new Set([...inferHelperSkills(promptNorm, installedSet), ...seededSkills]);
 
   // --- Opt-in decision routing -------------------------------------------
-  // Replaces the generative router call entirely: one decision, no fallback,
-  // and no fan-profile affinity feeding the route. Off unless configured.
+  // Jev replaces the generative router call entirely: one decision, no
+  // fallback, and no fan-profile affinity feeding the route. Gemini Decisions
+  // is a fast first pass instead: unless it selects at least one sport skill,
+  // the generative router below decides. A helper-only pick (Polymarket alone
+  // for a Stanley Cup market) missed the sport's data. On an 855-prompt routing
+  // eval Gemini Decisions alone left 5% of answerable prompts empty; with the
+  // fallback, recall was 99.2% at a median under 0.7 s, against 99.4% at 2.3 s
+  // for the generative router alone. Off unless configured.
   const routingSettings = resolveSkillRoutingSettings(input.config.routing);
-  if (routingSettings.provider === "jev" || routingSettings.diagnostics.length > 0) {
-    return routeSkillsWithJev(
+  if (routingSettings.provider !== "generative" || routingSettings.diagnostics.length > 0) {
+    const decided = await routeSkillsWithJev(
       {
         prompt: input.prompt,
         installedSkills: input.installedSkills,
@@ -411,6 +422,12 @@ export async function routePromptToSkills(input: RouteInput): Promise<RouteOutco
       },
       routingSettings
     );
+    const pickedSport = decided.decision.selectedSkills.some((skill) => !HELPER_SKILLS.has(skill));
+    const geminiFallsThrough =
+      routingSettings.provider === "gemini" &&
+      (decided.meta.routing?.status !== "selected" || !pickedSport) &&
+      !input.abortSignal?.aborted;
+    if (!geminiFallsThrough) return decided;
   }
 
   const fanProfile = extractFanProfileSection(input.memoryBlock);
@@ -418,6 +435,7 @@ export async function routePromptToSkills(input: RouteInput): Promise<RouteOutco
 
   const skillScore = new Map<string, number>();
   const explicitSkills = new Set<string>();
+  const nameOnlySkills = new Set<string>();
   const memoryScore = new Map<string, number>();
 
   for (const skill of input.installedSkills) {
@@ -427,6 +445,7 @@ export async function routePromptToSkills(input: RouteInput): Promise<RouteOutco
     if (countWordHits(promptNorm, skill) > 0) {
       score += 4;
       explicitSkills.add(skill);
+      nameOnlySkills.add(skill);
     }
 
     for (const alias of SKILL_ALIASES[skill] ?? []) {
@@ -434,6 +453,7 @@ export async function routePromptToSkills(input: RouteInput): Promise<RouteOutco
       if (aliasHits > 0) {
         score += 3 * aliasHits;
         explicitSkills.add(skill);
+        nameOnlySkills.delete(skill);
       }
     }
 
@@ -450,6 +470,15 @@ export async function routePromptToSkills(input: RouteInput): Promise<RouteOutco
       affinity += countWordHits(fanProfile, alias);
     }
     memoryScore.set(skill, affinity);
+  }
+
+  // A skill named by a shared word is only explicit when no other sport that
+  // uses the word is named: "college football" and "NFL football" are not soccer.
+  for (const [skill, others] of Object.entries(SHARED_WORD_SKILLS)) {
+    if (nameOnlySkills.has(skill) && others.some((other) => explicitSkills.has(other))) {
+      explicitSkills.delete(skill);
+      skillScore.set(skill, (skillScore.get(skill) ?? 0) - 4);
+    }
   }
 
   const rankedDeterministic = Array.from(skillScore.entries())
@@ -527,7 +556,11 @@ export async function routePromptToSkills(input: RouteInput): Promise<RouteOutco
       primarySkills.push(memorySkill);
     }
   } else if (selected.size === 0) {
-    const fallback = rankedDeterministic.find((skill) => skillScore.get(skill)! > 0);
+    // Tool-name overlap stands in for a failed router call only. A router that
+    // answered "none" is kept: overlap sent UFC questions to soccer's event tools.
+    const fallback = llmSucceeded
+      ? undefined
+      : rankedDeterministic.find((skill) => skillScore.get(skill)! > 0);
     if (fallback) {
       selected.add(fallback);
       mode = "focused";

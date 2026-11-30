@@ -23,6 +23,7 @@ import { sportsclawEngine } from "../engine.js";
 import type { sportsclawConfig, GameState } from "../types.js";
 import { gameSubscriptionStore } from "../game-subscriptions.js";
 import { GameAlertService, publishGameEvent } from "../game-alerts.js";
+import { createAlertJudge } from "../alert-worthiness.js";
 import { detectGameEvents, normalizeScoreboard } from "../game-events.js";
 import { executePythonBridge } from "../tools.js";
 import { splitMessage, saveImageToDisk, saveVideoToDisk } from "../utils.js";
@@ -356,6 +357,7 @@ function startGameAlertLoop(apiBase: string, engineConfig: Partial<sportsclawCon
   const service = new GameAlertService({
     store: gameSubscriptionStore,
     platform: "telegram",
+    judge: createAlertJudge(),
     deliver: async (target, text) => sendMessage(apiBase, Number(target.chatId), text),
     runEngine: async (prompt, sub) => {
       const engine = new sportsclawEngine(engineConfig);

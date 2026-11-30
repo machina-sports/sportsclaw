@@ -34,6 +34,55 @@ describe("skill guides follow the route", () => {
   });
 });
 
+describe("conversation language", () => {
+  it("uses user context rather than forcing the language of an ambiguous turn", () => {
+    const prompt = buildSystemPrompt(context({ userPrompt: "Ok?", recentContext: "O Corinthians ainda pode cair?" }));
+    const language = prompt.split("## Language\n")[1]?.split("\n## ")[0] ?? "";
+    assert.match(language, /mandatory.*language[\s\S]*explicit.*language.*request/i);
+    assert.match(language, /explicitly set language preference\. If none, use the language/i);
+    assert.match(language, /ambiguous.*(recent|earlier|previous) user/i);
+    assert.match(language, /(?:do not|never).*assistant.*tool/i);
+    assert.doesNotMatch(language, /exact language/i);
+  });
+});
+
+describe("forecast grounding", () => {
+  it("preserves known market quote provenance on routed and unrouted turns", () => {
+    for (const selectedSkills of [[], ["kalshi"]]) {
+      const prompt = buildSystemPrompt(context({ selectedSkills, userPrompt: "What did the YES price do between these two readings?" }));
+      const grounding = prompt.split("## Forecast Grounding\n")[1]?.split("\n## ")[0] ?? "";
+      assert.match(grounding, /market quotes.*venue.*market.*selection.*units.*timestamps.*when known/i);
+      assert.match(grounding, /do not invent.*venue.*quote type.*cause/i);
+    }
+  });
+
+  it("keeps the evidence standard on routed and unrouted probability follow-ups", () => {
+    for (const selectedSkills of [[], ["football"]]) {
+      const prompt = buildSystemPrompt(context({ selectedSkills, userPrompt: "Me de uma porcentagem e análise." }));
+      const analysis = prompt.split("## Forecast Grounding\n")[1]?.split("\n## ")[0] ?? "";
+      assert.match(analysis, /scenario counts.*not.*probabilities/i);
+      assert.match(analysis, /without.*odds.*forecast.*inputs.*don't give a probability/i);
+      assert.match(analysis, /explain what can happen.*what information is missing/i);
+      assert.match(analysis, /market-implied/i);
+      assert.match(analysis, /user-supplied assumptions.*hypothetical/i);
+    }
+  });
+});
+
+describe("status follow-ups", () => {
+  it("does not advertise scheduling when no scheduling tool is offered", () => {
+    const prompt = buildSystemPrompt(context({ selectedSkills: ["nhl"], toolSpecs: [], userPrompt: "Then what would you actually tell me before puck drop?" }));
+    assert.doesNotMatch(prompt, /`schedule_task`|recurring notifications/i);
+  });
+
+  it("keeps offered scheduling visible without a second capability claim", () => {
+    const prompt = buildSystemPrompt(context({ toolSpecs: [{ name: "schedule_task", description: "Schedule a task", input_schema: {} }] }));
+    assert.match(prompt, /## Available Tools\n[\s\S]*\bschedule_task\b/);
+    assert.doesNotMatch(prompt.split("## Available Tools")[0], /\bschedule_task\b/);
+  });
+
+});
+
 describe("ordinary conversation corrections", () => {
   it("requires acknowledgement and narrow scope outside tool-failure instructions", () => {
     const prompt = buildSystemPrompt(context({userPrompt:"You said previously Real Madrid and Arsenal",recentContext:"Earlier answers contradicted each other about October 27."}));
