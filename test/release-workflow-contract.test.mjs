@@ -44,6 +44,9 @@ describe("release workflow", () => {
     assert.match(publish, /id-token: write/);
     assert.doesNotMatch(publish, /NPM_TOKEN|NODE_AUTH_TOKEN|secrets\./);
     assert.match(publish, /sha256sum --check --strict SHA256SUMS/);
+    // A bare "release/<file>" is read by npm as a GitHub shorthand, and a registry-url writes a placeholder token.
+    assert.match(publish, /npm publish \.\/release\/\*\.tgz/);
+    assert.doesNotMatch(publish, /^\s*registry-url:/m);
   });
 
   it("runs the GitHub release and the image only after the approved publish job", () => {
