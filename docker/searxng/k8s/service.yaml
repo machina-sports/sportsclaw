@@ -1,0 +1,17 @@
+# ClusterIP only: reachable inside the cluster (http://searxng.sportsclaw.svc), never from the internet.
+apiVersion: v1
+kind: Service
+metadata:
+  name: searxng
+  namespace: sportsclaw
+  labels:
+    app: searxng
+spec:
+  type: ClusterIP
+  selector:
+    app: searxng
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+      protocol: TCP

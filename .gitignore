@@ -20,6 +20,7 @@ docker/relay/k8s/overlays/*/
 # directory is later un-ignored.
 docker/relay/k8s/overlays/*/secrets.env
 !docker/relay/k8s/overlays/example/secrets.env
+docker/searxng/k8s/secrets.env
 .vscode/settings.json
 package-lock.json
 

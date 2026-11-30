@@ -142,6 +142,7 @@ export default defineConfig({
           { text: 'Portable Skills', link: '/advanced/portable-skills' },
           { text: 'Media Stories', link: '/advanced/media-stories' },
           { text: 'Hindsight Memory', link: '/hindsight-memory' },
+          { text: 'Web Search', link: '/advanced/web-search' },
           { text: 'Watchers & Schedules', link: '/advanced/watchers' },
           { text: 'Operator Mode', link: '/advanced/operator' },
         ],

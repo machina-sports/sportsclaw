@@ -60,6 +60,8 @@ export {
 export { decide as decideInference } from "./inference/decide.js";
 export { INFERENCE_PURPOSES } from "./inference/receipt.js";
 
+import { WEB_FETCH_TOOL } from "./web-fetch.js";
+import { WEB_SEARCH_TOOL, webSearchMode } from "./web-search.js";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { execFile, execFileSync } from "node:child_process";
@@ -2669,7 +2671,8 @@ async function cmdBench(argv: string[]): Promise<void> {
           "or pin the surface with --tools.",
       );
     }
-    engine.setToolAllowlist(dataTools);
+    // The web tools are part of the product's default surface, so the bench offers them too.
+    engine.setToolAllowlist(webSearchMode() !== "off" ? [...dataTools, WEB_SEARCH_TOOL, WEB_FETCH_TOOL] : dataTools);
   }
 
   const out = opts.out ? createWriteStream(opts.out, { encoding: "utf-8" }) : null;
