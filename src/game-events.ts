@@ -56,7 +56,9 @@ export function normalizeScoreboard(sport: string, snapshot: unknown): GameState
     const homeScore = toNumber(homeC["score"]);
     const awayScore = toNumber(awayC["score"]);
     const status = toStatus(e["status"]);
-    out.push({ gameId, sport, home, away, homeScore, awayScore, status, leader: leaderOf(homeScore, awayScore) });
+    const rawDetail = typeof e["status_detail"] === "string" ? e["status_detail"].trim() : "";
+    const detail = rawDetail && rawDetail.length <= 80 ? { detail: rawDetail } : {};
+    out.push({ gameId, sport, home, away, homeScore, awayScore, status, leader: leaderOf(homeScore, awayScore), ...detail });
   }
   return out;
 }
