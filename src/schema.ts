@@ -467,26 +467,15 @@ export async function ensureSportsSkills(
     console.error("[sportsclaw] sports-skills not found. Installing...");
   }
 
+  // With the package present only its F1 extra is missing, so that is what gets
+  // installed, at the version already there. An unpinned upgrade cannot add
+  // fastf1, and it moves a pinned install to whatever PyPI serves, which then
+  // forces a schema rebuild on every start.
+  const { target, flags } = sportsSkillsInstallTarget(baseReady ? getInstalledSportsSkillsVersion({ pythonPath }) : null);
   const installAttempts: Array<{ bin: string; args: string[] }> = [
-    {
-      bin: pythonPath,
-      args: ["-m", "pip", "install", "--upgrade", "sports-skills"],
-    },
-    {
-      bin: pythonPath,
-      args: [
-        "-m",
-        "pip",
-        "install",
-        "--upgrade",
-        "sports-skills",
-        "--break-system-packages",
-      ],
-    },
-    {
-      bin: pythonPath,
-      args: ["-m", "pip", "install", "--upgrade", "sports-skills", "--user"],
-    },
+    { bin: pythonPath, args: ["-m", "pip", "install", ...flags, target] },
+    { bin: pythonPath, args: ["-m", "pip", "install", ...flags, target, "--break-system-packages"] },
+    { bin: pythonPath, args: ["-m", "pip", "install", ...flags, target, "--user"] },
   ];
 
   // Fallbacks only if python -m pip is unavailable.
@@ -494,20 +483,9 @@ export async function ensureSportsSkills(
     try {
       execFileSync(pip, ["--version"], { timeout: 5_000, stdio: "pipe" });
       installAttempts.push(
-        { bin: pip, args: ["install", "--upgrade", "sports-skills"] },
-        {
-          bin: pip,
-          args: [
-            "install",
-            "--upgrade",
-            "sports-skills",
-            "--break-system-packages",
-          ],
-        },
-        {
-          bin: pip,
-          args: ["install", "--upgrade", "sports-skills", "--user"],
-        }
+        { bin: pip, args: ["install", ...flags, target] },
+        { bin: pip, args: ["install", ...flags, target, "--break-system-packages"] },
+        { bin: pip, args: ["install", ...flags, target, "--user"] }
       );
       break;
     } catch {
@@ -565,6 +543,17 @@ export async function ensureSportsSkills(
  * Get the installed sports-skills package version by running Python.
  * Returns the version string (e.g., "0.9.6") or null if unavailable.
  */
+/**
+ * What the install preflight asks pip for. With a version already installed it
+ * is that exact version plus the F1 extra, never an upgrade; with none it is
+ * the latest release with the extra.
+ */
+export function sportsSkillsInstallTarget(installedVersion: string | null): { target: string; flags: string[] } {
+  return installedVersion
+    ? { target: `sports-skills[f1]==${installedVersion}`, flags: [] }
+    : { target: "sports-skills[f1]", flags: ["--upgrade"] };
+}
+
 export function getInstalledSportsSkillsVersion(
   config?: Partial<sportsclawConfig>
 ): string | null {

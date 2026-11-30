@@ -89,8 +89,8 @@ describe("relay container contract", () => {
     assert.ok(pipLine, "a RUN pip install of sports-skills must exist");
     assert.match(
       pipLine,
-      /sports-skills==\$\{SPORTS_SKILLS_VERSION\}/,
-      "sports-skills must be pinned to ==${SPORTS_SKILLS_VERSION}"
+      /sports-skills\[all\]==\$\{SPORTS_SKILLS_VERSION\}/,
+      "sports-skills[all] must be pinned to ==${SPORTS_SKILLS_VERSION}"
     );
     assert.ok(
       !/(?:^|\s)sports-skills(?=\s|$)/.test(pipLine),
@@ -181,6 +181,22 @@ describe("relay container contract", () => {
       `the ENV name must match the engine's \`process.env.${envName}\` byte for byte — ` +
         "env var names are case-sensitive, so a mismatch sends build-time schemas to " +
         "/root/.sportsclaw/schemas and ships an image whose runtime catalog is empty"
+    );
+  });
+
+  it("uses the image's own Python environment as it is, and holds any later pip to the pin", () => {
+    // Without these the engine builds a second environment with an unpinned install on first use,
+    // and its start-up repair can move the pinned version.
+    assert.ok(
+      instructions.some((line) => /^ENV\s+SPORTSCLAW_VENV_DIR=\/opt\/venv$/.test(line)),
+      "ENV SPORTSCLAW_VENV_DIR=/opt/venv must be declared"
+    );
+    const constraint = instructions.find((line) => /^ENV\s+PIP_CONSTRAINT=/.test(line));
+    assert.ok(constraint, "ENV PIP_CONSTRAINT must be declared");
+    const file = constraint.split("=")[1];
+    assert.ok(
+      instructions.some((line) => /^RUN\b/.test(line) && line.includes("sports-skills==${SPORTS_SKILLS_VERSION}") && line.includes(file)),
+      "the constraints file must pin sports-skills to the ARG version"
     );
   });
 
