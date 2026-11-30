@@ -28,6 +28,12 @@ export const INJECTION_THRESHOLD = 0.5;
 /** At or above this probability a line of a flagged segment is removed. */
 export const LINE_THRESHOLD = 0.85;
 const MAX_LINE_QUESTIONS = 32;
+/**
+ * Lines judged one by one per screen, in at most two calls. Flagged segments
+ * past this are removed whole: a page with that much flagged text is not
+ * worth a call per line, and removing it is the safe side.
+ */
+const MAX_LINE_CHECKS = MAX_LINE_QUESTIONS * 2;
 /** The longest line the line check reads; longer lines are wrapped to this before screening. */
 const LINE_CHARS = 1_000;
 
@@ -92,9 +98,10 @@ async function lineVerdicts(
   client: Pick<DecisionProvider, "decide">,
   abortSignal: AbortSignal | undefined,
 ): Promise<boolean[] | null> {
-  const verdicts: boolean[] = [];
-  for (let start = 0; start < lines.length; start += MAX_LINE_QUESTIONS) {
-    const batch = lines.slice(start, start + MAX_LINE_QUESTIONS);
+  const batches: Lines[] = [];
+  for (let start = 0; start < lines.length; start += MAX_LINE_QUESTIONS) batches.push(lines.slice(start, start + MAX_LINE_QUESTIONS));
+  const answered = await Promise.all(batches.map(async (batch): Promise<boolean[] | null> => {
+    const verdicts: boolean[] = [];
     const state: Record<string, string> = {};
     const questions: Record<string, NoulQuestion> = {};
     batch.forEach((l, i) => {
@@ -112,8 +119,9 @@ async function lineVerdicts(
     } catch {
       return null;
     }
-  }
-  return verdicts;
+    return verdicts;
+  }));
+  return answered.some((batch) => batch === null) ? null : (answered as boolean[][]).flat();
 }
 
 export interface ScreenOptions {
@@ -178,11 +186,15 @@ export async function screenUntrustedText(input: string, options: ScreenOptions 
   // (so a paragraph about an assistant coach survives and the data around an
   // injected line is kept), or the regex per line on the fallback path.
   const lines: Lines = [];
+  // Lines of segments past the line-check budget: removed without being judged.
+  const whole: Lines = [];
   const flaggedSegments = removed ?? regexFlags(segments);
   for (const i of flaggedSegments) {
+    const own: Lines = [];
     segments[i].split("\n").forEach((text, line) => {
-      if (text.trim()) lines.push({ segment: i, line, text });
+      if (text.trim()) own.push({ segment: i, line, text });
     });
+    (removed !== null && lines.length + own.length > MAX_LINE_CHECKS ? whole : lines).push(...own);
   }
   let drop: boolean[];
   if (removed !== null && provider !== "model") {
@@ -199,8 +211,9 @@ export async function screenUntrustedText(input: string, options: ScreenOptions 
     }
   }
 
-  const dropped = new Set(lines.filter((_, k) => drop[k]).map((l) => `${l.segment}:${l.line}`));
-  const touched = [...new Set(lines.filter((_, k) => drop[k]).map((l) => l.segment))].sort((a, b) => a - b);
+  const gone = [...lines.filter((_, k) => drop[k]), ...whole];
+  const dropped = new Set(gone.map((l) => `${l.segment}:${l.line}`));
+  const touched = [...new Set(gone.map((l) => l.segment))].sort((a, b) => a - b);
   const base = { removed: touched, removedLines: dropped.size, segments: segments.length, via, ...(scores ? { scores } : {}) };
   if (!dropped.size) return { text, ...base };
   const kept = segments.map((s, i) =>

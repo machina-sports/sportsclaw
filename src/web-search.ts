@@ -17,8 +17,8 @@
  */
 
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, readdir, rename, stat, unlink, utimes, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join } from "node:path";
 
 /**
@@ -69,6 +69,8 @@ export type WebSearchResult =
 export interface WebSearchOptions {
   env?: NodeJS.ProcessEnv;
   now?: Date;
+  /** Cancels the requests when the turn is cancelled. */
+  abortSignal?: AbortSignal;
   /** Test double for the global fetch. */
   fetchImpl?: typeof fetch;
 }
@@ -76,34 +78,60 @@ export interface WebSearchOptions {
 // ------------------------------------------------------------------ cache
 
 /**
- * A short on-disk cache, shared by every engine process on the host (the relay
- * starts one per query). It spares the search backends repeated queries,
- * which is what gets a self-hosted instance rate-limited upstream.
+ * A short on-disk cache, shared by every engine process of this user on the
+ * host (the relay starts one per query). It spares the search backends
+ * repeated queries, which is what gets a self-hosted instance rate-limited
+ * upstream. It lives in the user's own directory, readable by that user only,
+ * and expired entries are deleted as new ones are written.
  */
 const CACHE_TTL_MS = 30 * 60_000;
+/** Expired entries are swept at most this often, across processes. */
+const CACHE_SWEEP_MS = 5 * 60_000;
 
 function cacheDir(env: NodeJS.ProcessEnv): string {
-  return join(env.XDG_CACHE_HOME || tmpdir(), "sportsclaw-web");
+  return env.XDG_CACHE_HOME ? join(env.XDG_CACHE_HOME, "sportsclaw-web") : join(homedir(), ".sportsclaw", "cache", "web");
+}
+
+function cacheFile(dir: string, kind: string, key: string): string {
+  return join(dir, `${kind}-${createHash("sha256").update(key).digest("hex").slice(0, 32)}.json`);
 }
 
 export async function cacheGet<T>(kind: string, key: string, env: NodeJS.ProcessEnv = process.env): Promise<T | undefined> {
-  const file = join(cacheDir(env), `${kind}-${createHash("sha256").update(key).digest("hex").slice(0, 32)}.json`);
   try {
-    const record = JSON.parse(await readFile(file, "utf-8")) as { at: number; value: T };
-    return Date.now() - record.at < CACHE_TTL_MS ? record.value : undefined;
+    const record = JSON.parse(await readFile(cacheFile(cacheDir(env), kind, key), "utf-8")) as { at: number; value: T };
+    const age = Date.now() - record.at;
+    // A timestamp from the future is not a fresh entry.
+    return age >= 0 && age < CACHE_TTL_MS ? record.value : undefined;
   } catch {
     return undefined;
   }
 }
 
+/** Delete expired entries. A marker file's time keeps concurrent processes from all sweeping at once. */
+async function sweepCache(dir: string): Promise<void> {
+  const marker = join(dir, ".swept");
+  const now = Date.now();
+  const last = await stat(marker).then((s) => s.mtimeMs, () => 0);
+  if (now - last < CACHE_SWEEP_MS) return;
+  await writeFile(marker, "", { mode: 0o600 });
+  await utimes(marker, new Date(now), new Date(now));
+  for (const name of await readdir(dir)) {
+    if (name === ".swept") continue;
+    const file = join(dir, name);
+    const modified = await stat(file).then((s) => s.mtimeMs, () => now);
+    if (now - modified > CACHE_TTL_MS) await unlink(file).catch(() => undefined);
+  }
+}
+
 export async function cacheSet(kind: string, key: string, value: unknown, env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const dir = cacheDir(env);
-  const file = join(dir, `${kind}-${createHash("sha256").update(key).digest("hex").slice(0, 32)}.json`);
+  const file = cacheFile(dir, kind, key);
   try {
-    await mkdir(dir, { recursive: true });
+    await mkdir(dir, { recursive: true, mode: 0o700 });
     const tmp = `${file}.${process.pid}.tmp`;
-    await writeFile(tmp, JSON.stringify({ at: Date.now(), value }));
+    await writeFile(tmp, JSON.stringify({ at: Date.now(), value }), { mode: 0o600 });
     await rename(tmp, file);
+    await sweepCache(dir);
   } catch {
     // Best effort: a cache that cannot be written only costs a repeat request.
   }
@@ -154,6 +182,13 @@ function plain(html: string, maxChars = MAX_SNIPPET_CHARS): string {
   return cleanText(decodeEntities(html.replace(/<[^<>]*>/g, ""))).replace(/\s+/g, " ").trim().slice(0, maxChars);
 }
 
+/** `fetchImpl` with every request also cancelled by `abortSignal`. */
+export function withAbort(fetchImpl: typeof fetch, abortSignal: AbortSignal | undefined): typeof fetch {
+  if (!abortSignal) return fetchImpl;
+  return (input, init) =>
+    fetchImpl(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, abortSignal]) : abortSignal });
+}
+
 async function getText(fetchImpl: typeof fetch, url: string, init: RequestInit = {}): Promise<string> {
   const response = await fetchImpl(url, {
     ...init,
@@ -202,6 +237,8 @@ async function duckduckgo(query: string, fetchImpl: typeof fetch): Promise<WebRe
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ q: query }).toString(),
   });
+  // DuckDuckGo answers an address it has rate-limited with a challenge page, not an error status.
+  if (/anomaly\.js|challenge-form/.test(html)) throw new Error("blocked (challenge page)");
   return parseDuckDuckGo(html);
 }
 
@@ -226,7 +263,7 @@ export async function runWebSearch(query: string, options: WebSearchOptions = {}
   const text = query.trim();
   if (!text) return { found: false, query, message: "query is required" };
   const env = options.env ?? process.env;
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchImpl = withAbort(options.fetchImpl ?? fetch, options.abortSignal);
   const cacheKey = `${env.SPORTSCLAW_SEARXNG_URL ?? ""}|${text.toLowerCase().replace(/\s+/g, " ")}`;
   const cached = options.fetchImpl ? undefined : await cacheGet<WebSearchResult>("search", cacheKey, env);
   if (cached) return cached;
@@ -277,6 +314,7 @@ export async function runWebSearch(query: string, options: WebSearchOptions = {}
     searched_at: (options.now ?? new Date()).toISOString(),
     ...(errors.length ? { errors } : {}),
   };
-  if (!options.fetchImpl) await cacheSet("search", cacheKey, result, env);
+  // A result with no web backend behind it (Wikipedia only) is not kept: the web search should be retried.
+  if (!options.fetchImpl && backends.some((b) => b !== "wikipedia")) await cacheSet("search", cacheKey, result, env);
   return result;
 }
