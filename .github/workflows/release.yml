@@ -82,10 +82,11 @@ jobs:
         with:
           name: release
           path: release
+      # No registry-url here: it writes an .npmrc with a placeholder token, and
+      # trusted publishing must authenticate with the workflow's own identity.
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-          registry-url: 'https://registry.npmjs.org'
       - name: Trusted publishing needs a current npm
         run: npm install -g npm@latest
       - name: Publish the packed artifact
@@ -97,7 +98,8 @@ jobs:
             echo "${PACKAGE}@${VERSION} is already on npm; nothing to publish."
             exit 0
           fi
-          npm publish release/*.tgz --access public
+          # "./" matters: npm reads a bare "release/<file>" as a GitHub "owner/repo" shorthand.
+          npm publish ./release/*.tgz --access public
 
   github-release:
     name: GitHub release
