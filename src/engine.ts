@@ -19,6 +19,7 @@ import {
 
 import { generate } from "./inference/run.js";
 import { DECISION_LIMITS } from "./decision-client.js";
+import { decideReplyLanguage, isAmbiguousMessage, languageDirective, recentUserTexts, replyLanguageProvider } from "./reply-language.js";
 
 import { resolveModel, resolveAuthForModel } from "./llm-providers.js";
 
@@ -5087,7 +5088,24 @@ export class sportsclawEngine {
     return out;
   }
 
+  /**
+   * For a message that shows no language of its own ("Ok?", a name, a score),
+   * a decision call picks the reply language from the user's recent messages
+   * and the turn carries it as trusted caller configuration.
+   */
+  private async withReplyLanguage(userPrompt: string, options?: RunOptions): Promise<RunOptions | undefined> {
+    if ((options?.delegationDepth ?? 0) > 0 || !isAmbiguousMessage(userPrompt)) return options;
+    const provider = replyLanguageProvider();
+    if (provider === "off") return options;
+    const recent = recentUserTexts(options?.history, this.messages as Array<{ role: string; content: unknown }>);
+    const code = await decideReplyLanguage(userPrompt, recent, { provider, abortSignal: options?.abortSignal });
+    if (!code) return options;
+    const directive = languageDirective(code);
+    return { ...options, systemPrompt: options?.systemPrompt ? `${options.systemPrompt}\n\n${directive}` : directive };
+  }
+
   private async runExclusive(userPrompt: string, options?: RunOptions): Promise<string> {
+    options = await this.withReplyLanguage(userPrompt, options);
     this._runToolResults = [];
     // Before anything can throw: a run that fails early must not leave its media steps on the last run's trace.
     this._lastRunTrace = null;
