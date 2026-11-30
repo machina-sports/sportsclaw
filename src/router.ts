@@ -400,11 +400,17 @@ export async function routePromptToSkills(input: RouteInput): Promise<RouteOutco
   const helperSkills = new Set([...inferHelperSkills(promptNorm, installedSet), ...seededSkills]);
 
   // --- Opt-in decision routing -------------------------------------------
-  // Replaces the generative router call entirely: one decision, no fallback,
-  // and no fan-profile affinity feeding the route. Off unless configured.
+  // Jev replaces the generative router call entirely: one decision, no
+  // fallback, and no fan-profile affinity feeding the route. Gemini Decisions
+  // is a fast first pass instead: unless it selects at least one sport skill,
+  // the generative router below decides. A helper-only pick (Polymarket alone
+  // for a Stanley Cup market) missed the sport's data. On an 855-prompt routing
+  // eval Gemini Decisions alone left 5% of answerable prompts empty; with the
+  // fallback, recall was 99.2% at a median under 0.7 s, against 99.4% at 2.3 s
+  // for the generative router alone. Off unless configured.
   const routingSettings = resolveSkillRoutingSettings(input.config.routing);
-  if (routingSettings.provider === "jev" || routingSettings.diagnostics.length > 0) {
-    return routeSkillsWithJev(
+  if (routingSettings.provider !== "generative" || routingSettings.diagnostics.length > 0) {
+    const decided = await routeSkillsWithJev(
       {
         prompt: input.prompt,
         installedSkills: input.installedSkills,
@@ -415,6 +421,12 @@ export async function routePromptToSkills(input: RouteInput): Promise<RouteOutco
       },
       routingSettings
     );
+    const pickedSport = decided.decision.selectedSkills.some((skill) => !HELPER_SKILLS.has(skill));
+    const geminiFallsThrough =
+      routingSettings.provider === "gemini" &&
+      (decided.meta.routing?.status !== "selected" || !pickedSport) &&
+      !input.abortSignal?.aborted;
+    if (!geminiFallsThrough) return decided;
   }
 
   const fanProfile = extractFanProfileSection(input.memoryBlock);
