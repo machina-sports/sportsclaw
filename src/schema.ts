@@ -450,8 +450,9 @@ export async function ensureSportsSkills(
     }
   };
 
-  let baseReady = canImportBase();
-  let f1Ready = baseReady && canImportF1();
+  // One Python spawn (~0.3 s) on the common path: importing f1 proves the base package imports too.
+  let f1Ready = canImportF1();
+  let baseReady = f1Ready || canImportBase();
 
   if (baseReady && f1Ready) {
     return true;

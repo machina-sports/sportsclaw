@@ -27,6 +27,7 @@ import type { McpManager } from "./mcp.js";
 import { buildSportsSkillsRepairCommand } from "./python.js";
 import { isBlockedTool, logSecurityEvent } from "./security.js";
 import { BUILTIN_TOOLS, machinaLoopTool } from "./tools/index.js";
+import { withCatalogCache } from "./cache/catalog-cache.js";
 import { classifyFailure } from "./failures/classifier.js";
 import { logToolExecution } from "./analytics.js";
 import type { ToolExecutionResult } from "./tools/executor.js";
@@ -530,7 +531,8 @@ export class ToolRegistry {
       if (route) {
         const spec = this.dynamicSpecs.find((s) => s.name === toolName);
         const connectionName = spec?.connection || route.sport;
-        result = await this.handleDynamicTool(route.sport, route.command, input, config, connectionName, toolName);
+        result = await withCatalogCache(toolName, input, () =>
+          this.handleDynamicTool(route.sport, route.command, input, config, connectionName, toolName));
       } else {
         result = {
           content: JSON.stringify({ error: `Unknown tool: ${toolName}` }),

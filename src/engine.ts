@@ -512,6 +512,16 @@ export function wrapUpStep(
   };
 }
 
+/** Memory tools the model calls once it has answered; their results never change the answer. */
+const MEMORY_BOOKKEEPING_TOOLS: ReadonlySet<string> = new Set([
+  "update_context", "update_fan_profile", "update_soul", "reflect", "evolve_strategy",
+]);
+
+/** True for a step whose only tool calls are memory bookkeeping: nothing is left to fetch. */
+export function isBookkeepingStep(step: { toolCalls: ReadonlyArray<{ toolName: string }> } | undefined): boolean {
+  return !!step && step.toolCalls.length > 0 && step.toolCalls.every((c) => MEMORY_BOOKKEEPING_TOOLS.has(c.toolName));
+}
+
 function routedSkillsOf(routing: {
   decision?: { selectedSkills: ReadonlyArray<string> } | null;
   routeMeta?: { llmAttempted: boolean; llmSucceeded: boolean };
@@ -6547,7 +6557,15 @@ export class sportsclawEngine {
         ...(activeTools ? { activeTools } : {}),
         ...(toolChoice ? { toolChoice } : {}),
         abortSignal: options?.abortSignal,
-        stopWhen: stepCountIs(this.config.maxTurns),
+        // A step that wrote the answer and only saved memory ends the turn: another model call
+        // would just acknowledge the save or write the answer again (seconds per call).
+        stopWhen: [
+          stepCountIs(this.config.maxTurns),
+          ({ steps }) => {
+            const last = steps[steps.length - 1];
+            return isBookkeepingStep(last) && !this.isLowSignalResponse(last.text);
+          },
+        ],
         prepareStep: ({ stepNumber }) => wrapUpStep(stepNumber, this.config.maxTurns, mainSystem),
         maxOutputTokens: budgets.main,
         ...(() => {
