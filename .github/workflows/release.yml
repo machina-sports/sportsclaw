@@ -47,6 +47,9 @@ jobs:
           version="$(node -p "require('./package.json').version")"
           test "$TAG" = "v${version}" || { echo "tag $TAG does not match package.json ${version}"; exit 1; }
           test "$(node -p "require('./package.json').name")" = "$PACKAGE"
+          # npm checks the signed provenance against this field and refuses the upload if it differs.
+          repository="$(node -p "require('./package.json').repository?.url ?? ''")"
+          test "$repository" = "git+https://github.com/${GITHUB_REPOSITORY}.git" || { echo "package.json repository.url is '${repository}'"; exit 1; }
           git fetch --no-tags origin main
           git merge-base --is-ancestor HEAD origin/main || { echo "$TAG is not on main"; exit 1; }
           echo "version=${version}" >> "$GITHUB_OUTPUT"
