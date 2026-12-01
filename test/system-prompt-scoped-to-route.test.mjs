@@ -35,17 +35,26 @@ describe("skill guides follow the route", () => {
 });
 
 describe("grounded figures directive", () => {
-  it("is absent by default and when groundingCheck is off (voice unchanged)", () => {
-    assert.doesNotMatch(buildSystemPrompt(context()), /## Grounded figures/);
-    assert.doesNotMatch(buildSystemPrompt(context({ groundingCheck: "off" })), /## Grounded figures/);
+  // Self-awareness embeds the wall clock; drop it so two builds compare equal.
+  const build = (o) => buildSystemPrompt(context(o)).replace(/^Local (time|date): .*$/gm, "");
+  it("default, off and flag produce the identical prompt without the rule", () => {
+    const base = build();
+    assert.doesNotMatch(base, /## Grounded figures/);
+    assert.equal(build({ groundingCheck: "off" }), base);
+    assert.equal(build({ groundingCheck: "flag" }), base);
   });
-  it("appears globally when groundingCheck is on, demanding source + read time and no estimate", () => {
-    for (const mode of ["flag", "withhold"]) {
-      const prompt = buildSystemPrompt(context({ groundingCheck: mode }));
-      const block = prompt.split("## Grounded figures\n")[1]?.split("\n## ")[0] ?? "";
-      assert.match(block, /names its source and the time/i);
-      assert.match(block, /do not state it and do not estimate it/i);
-    }
+  it("withhold only adds the rule: observed read time, no clock substitution, comparisons, no estimates", () => {
+    const base = build();
+    const prompt = build({ groundingCheck: "withhold" });
+    const block = prompt.split("## Grounded figures\n")[1]?.split("\n## ")[0] ?? "";
+    assert.equal(prompt.replace("\n\n## Grounded figures\n" + block, ""), base);
+    assert.match(block, /actual source.*read timestamp observed in the evidence/i);
+    assert.match(block, /read time is unavailable/i);
+    assert.match(block, /never substitute the current clock or a provider event\/update time/i);
+    assert.match(block, /earlier sourced figure.*original timestamp.*historical.*fresh/i);
+    assert.match(block, /do not state or estimate/i);
+    assert.match(block, /no per-number footer/i);
+    assert.doesNotMatch(block, /e\.g\./);
   });
 });
 

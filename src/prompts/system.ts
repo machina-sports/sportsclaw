@@ -111,9 +111,8 @@ export interface SystemPromptContext {
 
   /**
    * Deterministic number grounding mode (sportsclawConfig.groundingCheck). When
-   * not "off", the Current Turn section asks for a source + read time on every
-   * figure globally (not just the odds/analysis templates). "off" leaves the
-   * default voice unchanged.
+   * "withhold", the Current Turn section adds the grounded-figures rule; "off",
+   * "flag" and unset produce the identical prompt.
    */
   groundingCheck?: "off" | "flag" | "withhold";
 }
@@ -484,15 +483,17 @@ function skillGuidesSection(guides: SkillGuide[], toolSpecs: ToolSpec[]): string
 }
 
 /**
- * Injected only when groundingCheck is on (flag/withhold), so the default voice
- * stays unchanged. Makes "source + read time on every figure" a global rule,
- * not just the odds/analysis response templates, and forbids estimating a figure
- * that has no source this turn.
+ * Injected only when groundingCheck is "withhold"; "off", "flag" and the
+ * default produce the identical prompt. Asks for the actual source and the
+ * read timestamp observed in the evidence, never a substituted clock, and
+ * forbids estimating a figure that has no source.
  */
 const GROUNDED_FIGURES_DIRECTIVE = [
   "## Grounded figures",
-  '- Every number you state (price, line, odds, score, percentage, volume) names its source and the time that data point was read, e.g. "Polymarket, 14:32 UTC". A source is a tool result from this turn, or a figure an earlier answer in this conversation already stated with its source.',
-  "- If a figure has no such source, do not state it and do not estimate it — say the data is not available for that figure.",
+  "- Cite each figure's actual source and the read timestamp observed in the evidence. If the evidence has no read time, say the read time is unavailable; never substitute the current clock or a provider event/update time.",
+  "- On comparisons, keep the earlier sourced figure with its original timestamp and say which figure is historical and which is fresh.",
+  "- If a figure has no source, do not state or estimate it; say it is unavailable.",
+  "- Keep it concise: no per-number footer.",
 ].join("\n");
 
 function currentTurnSection(ctx: SystemPromptContext): string {
@@ -521,7 +522,7 @@ function currentTurnSection(ctx: SystemPromptContext): string {
   lines.push("", "User request:", `> ${echoed.replace(/\n/g, "\n> ")}`);
 
   // Append the response-shape template last so it's the freshest signal.
-  if (ctx.groundingCheck && ctx.groundingCheck !== "off") {
+  if (ctx.groundingCheck === "withhold") {
     lines.push("", GROUNDED_FIGURES_DIRECTIVE);
   }
 
