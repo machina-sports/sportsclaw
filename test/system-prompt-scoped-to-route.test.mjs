@@ -34,6 +34,21 @@ describe("skill guides follow the route", () => {
   });
 });
 
+describe("grounded figures directive", () => {
+  it("is absent by default and when groundingCheck is off (voice unchanged)", () => {
+    assert.doesNotMatch(buildSystemPrompt(context()), /## Grounded figures/);
+    assert.doesNotMatch(buildSystemPrompt(context({ groundingCheck: "off" })), /## Grounded figures/);
+  });
+  it("appears globally when groundingCheck is on, demanding source + read time and no estimate", () => {
+    for (const mode of ["flag", "withhold"]) {
+      const prompt = buildSystemPrompt(context({ groundingCheck: mode }));
+      const block = prompt.split("## Grounded figures\n")[1]?.split("\n## ")[0] ?? "";
+      assert.match(block, /names its source and the time/i);
+      assert.match(block, /do not state it and do not estimate it/i);
+    }
+  });
+});
+
 describe("conversation language", () => {
   it("uses user context rather than forcing the language of an ambiguous turn", () => {
     const prompt = buildSystemPrompt(context({ userPrompt: "Ok?", recentContext: "O Corinthians ainda pode cair?" }));

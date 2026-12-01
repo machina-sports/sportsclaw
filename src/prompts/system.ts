@@ -108,6 +108,14 @@ export interface SystemPromptContext {
 
   /** Compact summary of the last few user turns (for follow-up coherence). */
   recentContext?: string;
+
+  /**
+   * Deterministic number grounding mode (sportsclawConfig.groundingCheck). When
+   * not "off", the Current Turn section asks for a source + read time on every
+   * figure globally (not just the odds/analysis templates). "off" leaves the
+   * default voice unchanged.
+   */
+  groundingCheck?: "off" | "flag" | "withhold";
 }
 
 // ---------------------------------------------------------------------------
@@ -475,6 +483,18 @@ function skillGuidesSection(guides: SkillGuide[], toolSpecs: ToolSpec[]): string
   return lines.join("\n");
 }
 
+/**
+ * Injected only when groundingCheck is on (flag/withhold), so the default voice
+ * stays unchanged. Makes "source + read time on every figure" a global rule,
+ * not just the odds/analysis response templates, and forbids estimating a figure
+ * that has no source this turn.
+ */
+const GROUNDED_FIGURES_DIRECTIVE = [
+  "## Grounded figures",
+  '- Every number you state (price, line, odds, score, percentage, volume) names its source and the time that data point was read, e.g. "Polymarket, 14:32 UTC". A source is a tool result from this turn, or a figure an earlier answer in this conversation already stated with its source.',
+  "- If a figure has no such source, do not state it and do not estimate it — say the data is not available for that figure.",
+].join("\n");
+
 function currentTurnSection(ctx: SystemPromptContext): string {
   const lines: string[] = ["## Current Turn"];
 
@@ -501,6 +521,10 @@ function currentTurnSection(ctx: SystemPromptContext): string {
   lines.push("", "User request:", `> ${echoed.replace(/\n/g, "\n> ")}`);
 
   // Append the response-shape template last so it's the freshest signal.
+  if (ctx.groundingCheck && ctx.groundingCheck !== "off") {
+    lines.push("", GROUNDED_FIGURES_DIRECTIVE);
+  }
+
   if (ctx.queryIntent) {
     const tpl = buildTemplatePrompt(ctx.queryIntent);
     if (tpl) {

@@ -1499,6 +1499,7 @@ export class sportsclawEngine {
       selectedSkills: args.selectedSkills ?? [],
       queryIntent: args.queryIntent,
       recentContext: args.recentContext,
+      groundingCheck: this.config.groundingCheck ?? "off",
     };
 
     return composeSystemPrompt(ctx);
