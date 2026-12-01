@@ -512,27 +512,6 @@ export function wrapUpStep(
   };
 }
 
-/** Memory tools the model calls once it has answered; their results never change the answer. */
-const MEMORY_BOOKKEEPING_TOOLS: ReadonlySet<string> = new Set([
-  "update_context", "update_fan_profile", "update_soul", "reflect", "evolve_strategy",
-]);
-
-/**
- * True when the loop can end after the last step: it wrote an answer, only saved memory, and an
- * earlier step already fetched something. Another model call would only acknowledge the save or
- * write the answer again (seconds each). With no earlier fetch the text may be a preamble
- * ("let me look that up", any length) and the data tools can still follow, so the loop goes on.
- */
-export function answeredThenSavedMemory(
-  steps: ReadonlyArray<{ text: string; toolCalls: ReadonlyArray<{ toolName: string }> }>,
-  isLowSignal: (text: string) => boolean,
-): boolean {
-  const last = steps[steps.length - 1];
-  if (!last || last.toolCalls.length === 0 || isLowSignal(last.text)) return false;
-  if (!last.toolCalls.every((call) => MEMORY_BOOKKEEPING_TOOLS.has(call.toolName))) return false;
-  return steps.slice(0, -1).some((step) => step.toolCalls.some((call) => !MEMORY_BOOKKEEPING_TOOLS.has(call.toolName)));
-}
-
 function routedSkillsOf(routing: {
   decision?: { selectedSkills: ReadonlyArray<string> } | null;
   routeMeta?: { llmAttempted: boolean; llmSucceeded: boolean };
@@ -6568,10 +6547,7 @@ export class sportsclawEngine {
         ...(activeTools ? { activeTools } : {}),
         ...(toolChoice ? { toolChoice } : {}),
         abortSignal: options?.abortSignal,
-        stopWhen: [
-          stepCountIs(this.config.maxTurns),
-          ({ steps }) => answeredThenSavedMemory(steps, (text) => this.isLowSignalResponse(text)),
-        ],
+        stopWhen: stepCountIs(this.config.maxTurns),
         prepareStep: ({ stepNumber }) => wrapUpStep(stepNumber, this.config.maxTurns, mainSystem),
         maxOutputTokens: budgets.main,
         ...(() => {
