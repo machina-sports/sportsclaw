@@ -486,7 +486,13 @@ describe("engine.run slip mode", () => {
         const engine = newEngine(m.model, kind === "denied" ? {toolAllowlist:["get_agent_config"]} : {});
         const results = [], sessionId = `already-safe-${kind}`;
         const text = await engine.run(REQUEST, {userId:`already-safe-user-${kind}`,sessionId,slip:turn(REQUEST),onSlipResult:r=>results.push(r)});
-        assert.equal(m.chat.length, 2, "the earlier claim and already-safe final both ran");
+        const memoryWrite = (call) => JSON.stringify(call.prompt).includes("[MEMORY UPDATE]");
+        assert.equal(m.chat.filter((call) => !memoryWrite(call)).length, 2, "the earlier claim and already-safe final both ran");
+        await engine.settleDeferredMemory();
+        // The denied allowlist offers no memory tool, so nothing is written.
+        assert.equal(m.chat.filter(memoryWrite).length, kind === "denied" ? 0 : 1, "one memory write, after the answer");
+        // The memory write runs after the answer and sees only the cleaned history.
+        for (const call of m.chat.filter(memoryWrite)) assert.ok(!JSON.stringify(call.prompt).includes(claim));
         assert.equal(text, safe);
         assert.equal(results.length, 1);
         assert.ok(!JSON.stringify(engine.history).includes(claim));
