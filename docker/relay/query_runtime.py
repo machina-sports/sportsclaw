@@ -13,7 +13,9 @@ EXIT_POLL_SECONDS = 0.02
 # How long a child may keep running after its result line (deferred memory steps) before it is killed.
 LINGER_SECONDS = 90
 # At most this many children linger at once; past it, a query waits for its child to exit, as before #304.
-MAX_LINGERING = 8
+# Measured 2026-12-02 (macOS, 3 live queries): a child peaks at 308 MB answering and 128 MB after its result;
+# the relay itself is 43 MB. Pod limit 1 Gi (k8s/base): (1024 - 43 - 308) // 128 = 5 beside one answer in flight.
+MAX_LINGERING = 5
 # Lingering children; each holds its reaper task (proc.reaper), so the task is never garbage-collected.
 _lingering = set()
 EVENT_PREFIX = re.compile(rb'^\s*\{\s*"type"\s*:\s*"(start|result|error|tool_start|tool_finish|manifest)"')
