@@ -685,7 +685,7 @@ async def query_sync(request: web.Request) -> web.Response:
     log(f"sync: request prompt_chars={len(prompt)} caller_history={'history' in body}")
 
     try:
-        stdout_bytes, stderr_bytes, returncode = await buffered(cmd, env, timeout, stdin)
+        stdout_bytes, stderr_bytes, returncode = await buffered(cmd, env, timeout, stdin, until_result=True)
         elapsed_ms = int((time.monotonic() - started_at) * 1000)
 
         stdout_text = stdout_bytes.decode() if stdout_bytes else ""

@@ -10,6 +10,9 @@ from contextlib import asynccontextmanager
 MAX_OUTPUT_BYTES = 32 * 1024 * 1024
 MAX_STDERR_BYTES = 64 * 1024
 EXIT_POLL_SECONDS = 0.02
+# How long a child may keep running after its result line (deferred memory steps) before it is killed.
+LINGER_SECONDS = 90
+_lingering = set()
 EVENT_PREFIX = re.compile(rb'^\s*\{\s*"type"\s*:\s*"(start|result|error|tool_start|tool_finish|manifest)"')
 
 
@@ -45,6 +48,17 @@ async def stop(proc):
     await proc.wait()
 
 
+async def _reap_later(proc, stderr, seconds):
+    try:
+        deadline = time.monotonic() + seconds
+        while proc.returncode is None and time.monotonic() < deadline:
+            await asyncio.sleep(0.5)
+    finally:
+        await stop(proc)
+        stderr.cancel()
+        await asyncio.gather(stderr, return_exceptions=True)
+
+
 async def finish_stdin(writer):
     # Mirrors asyncio's communicate(): a child that stops reading is not an error.
     try:
@@ -76,28 +90,38 @@ async def process(cmd, env, *, with_stdin=False):
     try:
         yield proc, stderr
     finally:
-        # Shield cleanup from the HTTP handler's cancellation. Always reap.
-        cleanup = asyncio.create_task(stop(proc))
-        try:
-            await asyncio.shield(cleanup)
-        except asyncio.CancelledError:
-            await cleanup
-            raise
-        finally:
-            stderr.cancel()
-            await asyncio.gather(stderr, return_exceptions=True)
+        if getattr(proc, "linger", None):
+            # The caller has its result; the child finishes its post-answer work, then is reaped.
+            task = asyncio.create_task(_reap_later(proc, stderr, proc.linger))
+            _lingering.add(task)
+            task.add_done_callback(_lingering.discard)
+        else:
+            # Shield cleanup from the HTTP handler's cancellation. Always reap.
+            cleanup = asyncio.create_task(stop(proc))
+            try:
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
+                await cleanup
+                raise
+            finally:
+                stderr.cancel()
+                await asyncio.gather(stderr, return_exceptions=True)
 
 
-async def buffered(cmd, env, timeout, stdin=None):
+async def buffered(cmd, env, timeout, stdin=None, *, until_result=False):
+    """until_result: return as soon as a complete result line is out; the child may finish in the background."""
     started = time.monotonic()
     async with process(cmd, env, with_stdin=stdin is not None) as (proc, stderr):
         prefix = b''
         last_event = 'none'
         result_observed = False
         stdin_done = stdin is None
+        seen = [] if until_result else None
 
         def observe(chunk):
             nonlocal prefix, last_event, result_observed
+            if seen is not None:
+                seen.append(chunk)
             lines = chunk.split(b'\n')
             for line in lines[:-1]:
                 match = EVENT_PREFIX.match(prefix + line[:96])
@@ -125,6 +149,9 @@ async def buffered(cmd, env, timeout, stdin=None):
                 # pipe EOF: both can be held back by a descendant that
                 # inherited a pipe and outlives the child.
                 while proc.returncode is None:
+                    if until_result and result_observed:
+                        proc.linger = LINGER_SECONDS
+                        return b"".join(seen), b"", 0
                     if stdout.done():
                         stdout.result()  # surface an output-cap overflow now
                     if input_task and input_task.done():
