@@ -450,8 +450,9 @@ export async function ensureSportsSkills(
     }
   };
 
-  let baseReady = canImportBase();
-  let f1Ready = baseReady && canImportF1();
+  // Importing F1 also imports the base package, so probe the base only on failure.
+  let f1Ready = canImportF1();
+  let baseReady = f1Ready || canImportBase();
 
   if (baseReady && f1Ready) {
     return true;
