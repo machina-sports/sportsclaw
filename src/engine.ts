@@ -6760,16 +6760,20 @@ export class sportsclawEngine {
     if (memoryAfterAnswer) {
       // Started by runExclusive once the final answer is in the history (after the fact-check, slip clean-up and any retry).
       const memoryTools = Object.keys(callTools).filter((name) => MEMORY_WRITE_TOOLS.has(name));
-      this._memoryWrite = (messages) => generate({ purpose: "memory_write" }, {
-        model: this.mainModel,
-        ...this.samplingOptions(),
-        system: memorySection(this.config.skipFanProfile),
-        messages: [...messages, { role: "user", content: MEMORY_WRITE_PROMPT }],
-        tools: callTools,
-        activeTools: memoryTools,
-        stopWhen: stepCountIs(3),
-        maxOutputTokens: budgets.main,
-      });
+      this._memoryWrite = async (messages) => {
+        const res = await generate({ purpose: "memory_write" }, {
+          model: this.mainModel,
+          ...this.samplingOptions(),
+          system: memorySection(this.config.skipFanProfile),
+          messages: [...messages, { role: "user", content: MEMORY_WRITE_PROMPT }],
+          tools: callTools,
+          activeTools: memoryTools,
+          stopWhen: stepCountIs(3),
+          maxOutputTokens: budgets.main,
+        });
+        // After the result line, so this call is not in its passTokens; the daily ledger still counts it.
+        recordTokens(usageOf(res).totalTokens);
+      };
     }
 
     if (this.config.verbose) {

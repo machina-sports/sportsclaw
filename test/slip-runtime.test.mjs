@@ -666,12 +666,14 @@ describe("engine.run slip mode", () => {
       for (const [input, check] of runs) {
         const ledgerBefore = tokensUsedToday();
         const { results } = await runSlip(engine, input, { userId: "slip-usage-user" });
+        await engine.settleDeferredMemory();
         assert.equal(results.length, 1);
         check(results[0].decision);
         assert.deepEqual(engine.lastTokenUsage, { inputTokens: 110, outputTokens: 12, totalTokens: 122 },
           "main + exactly one extraction; nothing carried over, nothing lost on a parse failure");
         assert.equal(Object.values(engine.lastPassUsage).reduce((sum, u) => sum + u.totalTokens, 0), 122);
-        assert.equal(tokensUsedToday() - ledgerBefore, 122, "daily ledger");
+        // Not exact: earlier tests' engines finish their own memory writes into the same daily ledger.
+        assert.ok(tokensUsedToday() - ledgerBefore >= 122 + 15, "daily ledger: main + extraction + the memory write after the answer");
         const event = lastQueryEvent();
         assert.equal(event.inputTokens, 110, "analytics");
         assert.equal(event.outputTokens, 12, "analytics");
@@ -937,10 +939,12 @@ describe("engine.run slip mode: exact deterministic lookups", () => {
         const calls = m.all.length;
         assert.deepEqual(engine.lastTokenUsage, { inputTokens: 10 * calls, outputTokens: 5 * calls, totalTokens: 15 * calls },
           `${request}: zero extraction tokens`);
+        await engine.settleDeferredMemory();
         const lookupLedger = tokensUsedToday() - ledgerBefore;
         const ordinary = newEngine(scripted([[say(ANSWER)]]).model);
         const ordinaryBefore = tokensUsedToday();
         await ordinary.run(request, {userId:"slip-exact-reference"});
+        await ordinary.settleDeferredMemory();
         assert.deepEqual(engine.lastTokenUsage, ordinary.lastTokenUsage, request);
         assert.equal(lookupLedger, tokensUsedToday() - ordinaryBefore, `${request}: same ledger as ordinary chat`);
       }
