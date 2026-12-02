@@ -12,6 +12,9 @@ MAX_STDERR_BYTES = 64 * 1024
 EXIT_POLL_SECONDS = 0.02
 # How long a child may keep running after its result line (deferred memory steps) before it is killed.
 LINGER_SECONDS = 90
+# At most this many children linger at once; past it, a query waits for its child to exit, as before #304.
+MAX_LINGERING = 8
+# Lingering children; each holds its reaper task (proc.reaper), so the task is never garbage-collected.
 _lingering = set()
 EVENT_PREFIX = re.compile(rb'^\s*\{\s*"type"\s*:\s*"(start|result|error|tool_start|tool_finish|manifest)"')
 
@@ -54,9 +57,12 @@ async def _reap_later(proc, stderr, seconds):
         while proc.returncode is None and time.monotonic() < deadline:
             await asyncio.sleep(0.5)
     finally:
-        await stop(proc)
-        stderr.cancel()
-        await asyncio.gather(stderr, return_exceptions=True)
+        try:
+            await stop(proc)
+            stderr.cancel()
+            await asyncio.gather(stderr, return_exceptions=True)
+        finally:
+            _lingering.discard(proc)
 
 
 async def finish_stdin(writer):
@@ -92,9 +98,7 @@ async def process(cmd, env, *, with_stdin=False):
     finally:
         if getattr(proc, "linger", None):
             # The caller has its result; the child finishes its post-answer work, then is reaped.
-            task = asyncio.create_task(_reap_later(proc, stderr, proc.linger))
-            _lingering.add(task)
-            task.add_done_callback(_lingering.discard)
+            proc.reaper = asyncio.create_task(_reap_later(proc, stderr, proc.linger))
         else:
             # Shield cleanup from the HTTP handler's cancellation. Always reap.
             cleanup = asyncio.create_task(stop(proc))
@@ -117,6 +121,7 @@ async def buffered(cmd, env, timeout, stdin=None, *, until_result=False):
         result_observed = False
         stdin_done = stdin is None
         seen = [] if until_result else None
+        cap_logged = False
 
         def observe(chunk):
             nonlocal prefix, last_event, result_observed
@@ -134,7 +139,7 @@ async def buffered(cmd, env, timeout, stdin=None, *, until_result=False):
         async def collect():
             # stdout, stderr and stdin are all pumped concurrently so no pipe
             # can back-pressure another.
-            nonlocal stdin_done
+            nonlocal stdin_done, cap_logged
             stdout = asyncio.create_task(drain(proc.stdout, MAX_OUTPUT_BYTES, observe=observe))
             input_task = None
             try:
@@ -150,8 +155,14 @@ async def buffered(cmd, env, timeout, stdin=None, *, until_result=False):
                 # inherited a pipe and outlives the child.
                 while proc.returncode is None:
                     if until_result and result_observed:
-                        proc.linger = LINGER_SECONDS
-                        return b"".join(seen), b"", 0
+                        # Reserve the slot here, with no await before the add, so concurrent queries cannot overshoot the cap.
+                        if len(_lingering) < MAX_LINGERING:
+                            proc.linger = LINGER_SECONDS
+                            _lingering.add(proc)
+                            return b"".join(seen), b"", 0
+                        if not cap_logged:
+                            cap_logged = True
+                            print(f"[relay] linger cap reached ({MAX_LINGERING}); waiting for the child to exit", flush=True)
                     if stdout.done():
                         stdout.result()  # surface an output-cap overflow now
                     if input_task and input_task.done():
@@ -179,6 +190,9 @@ async def buffered(cmd, env, timeout, stdin=None, *, until_result=False):
         try:
             return await asyncio.wait_for(collect(), timeout)
         except asyncio.TimeoutError:
+            if until_result and result_observed:
+                # Waiting at the linger cap: keep the answer; the child is killed and its memory write is lost.
+                return b"".join(seen), b"", 0
             print(f"[relay] buffered timeout elapsed_ms={int((time.monotonic() - started) * 1000)} "
                   f"stdin_done={stdin_done} last_event={last_event} "
                   f"result_observed={result_observed} exit={proc.returncode}", flush=True)
