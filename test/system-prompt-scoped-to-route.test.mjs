@@ -34,6 +34,30 @@ describe("skill guides follow the route", () => {
   });
 });
 
+describe("grounded figures directive", () => {
+  // Self-awareness embeds the wall clock; drop it so two builds compare equal.
+  const build = (o) => buildSystemPrompt(context(o)).replace(/^Local (time|date): .*$/gm, "");
+  it("default, off and flag produce the identical prompt without the rule", () => {
+    const base = build();
+    assert.doesNotMatch(base, /## Grounded figures/);
+    assert.equal(build({ groundingCheck: "off" }), base);
+    assert.equal(build({ groundingCheck: "flag" }), base);
+  });
+  it("withhold only adds the rule: observed read time, no clock substitution, comparisons, no estimates", () => {
+    const base = build();
+    const prompt = build({ groundingCheck: "withhold" });
+    const block = prompt.split("## Grounded figures\n")[1]?.split("\n## ")[0] ?? "";
+    assert.equal(prompt.replace("\n\n## Grounded figures\n" + block, ""), base);
+    assert.match(block, /actual source.*read timestamp observed in the evidence/i);
+    assert.match(block, /read time is unavailable/i);
+    assert.match(block, /never substitute the current clock or a provider event\/update time/i);
+    assert.match(block, /earlier sourced figure.*original timestamp.*historical.*fresh/i);
+    assert.match(block, /do not state or estimate/i);
+    assert.match(block, /no per-number footer/i);
+    assert.doesNotMatch(block, /e\.g\./);
+  });
+});
+
 describe("conversation language", () => {
   it("uses user context rather than forcing the language of an ambiguous turn", () => {
     const prompt = buildSystemPrompt(context({ userPrompt: "Ok?", recentContext: "O Corinthians ainda pode cair?" }));
