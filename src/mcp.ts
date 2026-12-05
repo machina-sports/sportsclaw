@@ -369,11 +369,26 @@ export function clearToolCache(): void {
   }
 }
 
+/** Per-server `connectTimeoutMs`, else SPORTSCLAW_MCP_CONNECT_TIMEOUT_MS, else 10s. */
+export function mcpConnectTimeoutMs(config: McpServerConfig, env: NodeJS.ProcessEnv = process.env): number {
+  const own: unknown = config.connectTimeoutMs;
+  if (typeof own === "number" && Number.isFinite(own) && own > 0) return own;
+  const fromEnv = Number(env.SPORTSCLAW_MCP_CONNECT_TIMEOUT_MS);
+  if (Number.isFinite(fromEnv) && fromEnv > 0) return fromEnv;
+  return McpManager.DEFAULT_CONNECT_TIMEOUT_MS;
+}
+
 export class McpManager {
   private static readonly DEFAULT_CALL_TIMEOUT_MS = 30_000;
   private static readonly CIRCUIT_BREAKER_THRESHOLD = 3;
   private static readonly CIRCUIT_BREAKER_COOLDOWN_MS = 60_000;
   private static readonly CONNECT_RETRY_DELAY_MS = 2_000;
+  /**
+   * Upper bound for one connect attempt (transport handshake + tool discovery).
+   * Without it, an unreachable host whose packets are dropped holds the whole
+   * turn until the OS gives up on the TCP connect (~2 min, twice with the retry).
+   */
+  static readonly DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
 
   private configs: Record<string, McpServerConfig> = {};
   private connections = new Map<string, McpConnection>();
@@ -522,7 +537,7 @@ export class McpManager {
   /** Connect with one retry and 2s backoff on failure */
   private async connectOne(name: string, config: McpServerConfig): Promise<void> {
     try {
-      await this.connectOneAttempt(name, config);
+      await this.connectOneBounded(name, config);
     } catch (firstErr) {
       if (this.verbose) {
         console.error(
@@ -530,11 +545,48 @@ export class McpManager {
         );
       }
       await new Promise((r) => setTimeout(r, McpManager.CONNECT_RETRY_DELAY_MS));
-      await this.connectOneAttempt(name, config);
+      await this.connectOneBounded(name, config);
     }
   }
 
-  private async connectOneAttempt(name: string, config: McpServerConfig): Promise<void> {
+  /** One connect attempt, abandoned (and its client closed) after the connect timeout. */
+  private async connectOneBounded(name: string, config: McpServerConfig): Promise<void> {
+    const timeoutMs = mcpConnectTimeoutMs(config);
+    let client: Client | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+    const attempt = this.connectOneAttempt(name, config, (c) => { client = c; });
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        reject(new Error(`MCP_CONNECT_TIMEOUT after ${timeoutMs}ms`));
+      }, timeoutMs);
+    });
+    try {
+      await Promise.race([attempt, deadline]);
+    } catch (err) {
+      if (timedOut) {
+        // The abandoned attempt may still settle later: it must not register a connection.
+        attempt.then(() => { this.dropConnection(name, client); }, () => {});
+        await client?.close().catch(() => {});
+      }
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private dropConnection(name: string, client: Client | undefined): void {
+    const conn = this.connections.get(name);
+    if (conn && conn.client === client) this.connections.delete(name);
+    client?.close().catch(() => {});
+  }
+
+  private async connectOneAttempt(
+    name: string,
+    config: McpServerConfig,
+    onClient: (client: Client) => void = () => {},
+  ): Promise<void> {
     const url = new URL(config.url);
     const headers: Record<string, string> = {
       ...(config.headers ?? {}),
@@ -548,6 +600,7 @@ export class McpManager {
     if (isSseEndpoint) {
       // Skip StreamableHTTP entirely for known SSE endpoints
       client = new Client({ name: `sportsclaw-${name}`, version: "1.0.0" });
+      onClient(client);
       const sseTransport = new SSEClientTransport(url, {
         requestInit: { headers },
         eventSourceInit: {
@@ -563,6 +616,7 @@ export class McpManager {
       // Try StreamableHTTP with a tight timeout, fall back to SSE
       let connected = false;
       client = new Client({ name: `sportsclaw-${name}`, version: "1.0.0" });
+      onClient(client);
       try {
         const transport = new StreamableHTTPClientTransport(url, {
           requestInit: { headers, signal: AbortSignal.timeout(5_000) },
@@ -575,6 +629,7 @@ export class McpManager {
       } catch {
         // Fall back to SSE — need a fresh client after failed connect
         client = new Client({ name: `sportsclaw-${name}`, version: "1.0.0" });
+        onClient(client);
       }
 
       if (!connected) {
