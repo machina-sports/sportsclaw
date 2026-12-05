@@ -28,7 +28,8 @@
 
 import { anthropic, createAnthropic } from "@ai-sdk/anthropic";
 import { openai, createOpenAI } from "@ai-sdk/openai";
-import { google } from "@ai-sdk/google";
+import { google, createGoogleGenerativeAI } from "@ai-sdk/google";
+import { resolveGoogleFallbackSettings, withGoogleFallback } from "./google-fallback.js";
 
 import {
   createAnthropicOAuthProvider,
@@ -517,8 +518,12 @@ export function resolveModel(
       }
       return openai(modelId);
     }
-    case "google":
-      return google(modelId);
+    case "google": {
+      // Overload fallback is opt-in via env (see google-fallback.ts).
+      const fallback = resolveGoogleFallbackSettings();
+      if (!fallback) return google(modelId);
+      return createGoogleGenerativeAI({ fetch: withGoogleFallback(fallback) })(modelId);
+    }
     case "azure-foundry":
       return resolveAzureFoundryModel(modelId);
     case "openai-compatible": {
