@@ -1006,6 +1006,8 @@ export interface McpServerConfig {
   tools?: string[];
   /** Per-server call timeout in ms (default: 30000) */
   timeoutMs?: number;
+  /** Per-server connect timeout in ms (default: SPORTSCLAW_MCP_CONNECT_TIMEOUT_MS, else 10000) */
+  connectTimeoutMs?: number;
   /** Server description injected into LLM system prompt for tool context */
   description?: string;
   /** Origin of this server config (e.g. "machina" when added via `sportsclaw machina connect`). */
