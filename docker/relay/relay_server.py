@@ -1152,6 +1152,9 @@ def _build_env(body: dict | None = None) -> dict[str, str]:
                     content_type="application/json",
                 )
             env[env_var] = body["api_key"]
+            # A caller's own key must be the one used: never route it via the
+            # shared AI Gateway credential.
+            env.pop("SPORTSCLAW_LLM_GATEWAY", None)
         if body.get("images") and body.get("history") is None:
             env["SPORTSCLAW_INBOUND_IMAGES"] = json.dumps(body["images"])
 
