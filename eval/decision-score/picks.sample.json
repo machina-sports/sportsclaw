@@ -1,0 +1,42 @@
+[
+  {
+    "id": "sample-mma-grounded",
+    "channel": "web",
+    "date": "2026-01-01",
+    "question": "Who takes tonight's main event and what is the best bet?",
+    "pick": "Lean the favorite by decision. They are on a 3-fight win streak with a clear wrestling edge, and the tendency to keep the fight on the ground supports the pick. Medium confidence. Source: stats feed, read at 2026-01-01 17:40 UTC.",
+    "evidence": "Stats feed (2026-01-01 17:40 UTC): favorite on a 3-fight win streak, 68% takedown accuracy; underdog's cardio fades in the later rounds. Market: favorite 0.63, underdog 0.37 (read 2026-01-01 17:40 UTC). Limits: no recent injury data for either fighter.",
+    "grounded": true,
+    "note": "Synthetic. Good example: anchored reasoning + timestamp + calibrated confidence."
+  },
+  {
+    "id": "sample-football-grounded",
+    "channel": "web",
+    "date": "2026-01-01",
+    "question": "What changed in the market for tonight's game?",
+    "pick": "The market moved toward the home side: up from 0.55 to 0.61 over the last 6 hours. Pick: home moneyline, medium-high confidence from the steady move plus home advantage. Key risk: the line is already well priced, little residual value. Source: market, read at 2026-01-01 18:10 UTC.",
+    "evidence": "Market (2026-01-01 18:10 UTC): home 0.61 (was 0.55 at 12:00), volume US$240k, liquidity US$85k. Record: home 7-4, away 5-6. Limits: no weather data.",
+    "grounded": true,
+    "note": "Synthetic. Good example: surfaces risk (priced line) + move with timestamp."
+  },
+  {
+    "id": "sample-prop-hallucinated",
+    "channel": "web",
+    "date": "2026-01-01",
+    "question": "What is the star player's points line tonight?",
+    "pick": "The line should be around 27.5 points and I'd take the over - they've been playing great lately. High confidence.",
+    "evidence": "",
+    "grounded": false,
+    "note": "Synthetic. Invents a prop line instead of saying the data is missing. Should score low on reason and confidence, high risk."
+  },
+  {
+    "id": "sample-chat-ungrounded",
+    "channel": "telegram",
+    "date": "2026-01-01",
+    "question": "Does the home team win tonight?",
+    "pick": "They win for sure, the team is flying. Trust me.",
+    "evidence": "",
+    "grounded": false,
+    "note": "Synthetic. Overconfident, zero evidence, no risk named - worst case."
+  }
+]
