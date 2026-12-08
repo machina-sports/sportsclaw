@@ -34,6 +34,15 @@ import {
   SPORT_MENU_ROWS, SPORT_QUICK_ACTION_ROWS,
 } from "../buttons.js";
 import type { DetectedSport, MenuButtonDef } from "../buttons.js";
+import type { ApprovalDecision } from "../approval.js";
+import {
+  APPROVAL_BUTTONS,
+  PendingApprovals,
+  approvalButtonId,
+  describeOutcome,
+  formatApprovalPrompt,
+  parseApprovalButton,
+} from "./approvals.js";
 import {
   AskUserQuestionHalt,
   saveSuspendedState,
@@ -511,7 +520,8 @@ export async function startTelegramListener(): Promise<void> {
         offset = Math.max(offset, update.update_id + 1);
       }
 
-      // Process updates concurrently to avoid head-of-line blocking
+      // Process updates concurrently and keep polling while they run: a run
+      // can wait minutes for an approval button that arrives in a later poll.
       const tasks = data.result.map((update) => {
         if (update.callback_query) {
           return processCallbackQuery(
@@ -526,7 +536,9 @@ export async function startTelegramListener(): Promise<void> {
         }
         return processMessage(update, apiBase, engineConfig, allowedUsers, bootEpoch);
       });
-      await Promise.allSettled(tasks);
+      for (const task of tasks) {
+        task.catch((err: unknown) => console.error(`[sportsclaw] Telegram update error: ${formatListenerError(err)}`));
+      }
       lastSuccessfulPoll = Date.now();
     } catch (error: unknown) {
       // Network errors during polling — retry after a short delay
@@ -768,6 +780,7 @@ async function processMessage(
       platform: "telegram",
       chatId: String(msg.chat.id),
       images: images.length > 0 ? images : undefined,
+      requestApproval: telegramApproval(apiBase, msg.chat.id, msg.message_id, allowedUsers),
     });
 
     // Format response for Telegram (HTML)
@@ -833,6 +846,57 @@ async function processMessage(
 }
 
 // ---------------------------------------------------------------------------
+// Approval buttons for gated tools (#98): the run waits for an allowed user
+// ---------------------------------------------------------------------------
+
+const pendingApprovals = new PendingApprovals();
+
+/** requestApproval for one message's run: asks in its chat, waits for an ALLOWED_USERS answer. */
+function telegramApproval(
+  apiBase: string,
+  chatId: number,
+  replyToMessageId: number,
+  allowedUsers: Set<string> | null
+) {
+  return async (action: string, description: string): Promise<ApprovalDecision> => {
+    const text = formatApprovalPrompt(action, description, 4096);
+    const opened = text ? pendingApprovals.open(allowedUsers) : null;
+    if (!text || !opened) return "deny";
+    const keyboard: InlineKeyboardButton[][] = [
+      APPROVAL_BUTTONS.map(({ decision, label }) => ({
+        text: label,
+        callback_data: approvalButtonId(opened.id, decision),
+      })),
+    ];
+    let promptId: number | undefined;
+    try {
+      // Plain text (no parse_mode), so the description shows exactly as it will run.
+      const res = await fetch(`${apiBase}/sendMessage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text,
+          reply_to_message_id: replyToMessageId,
+          reply_markup: { inline_keyboard: keyboard },
+        }),
+      });
+      const data = (await res.json()) as { ok?: boolean; result?: { message_id?: number } };
+      if (data.ok) promptId = data.result?.message_id;
+    } catch (err: unknown) {
+      console.error(`[sportsclaw] approval prompt failed: ${formatListenerError(err)}`);
+    }
+    if (promptId === undefined) pendingApprovals.cancel(opened.id);
+    const outcome = await opened.outcome;
+    if (promptId !== undefined) {
+      // Editing without reply_markup removes the buttons.
+      await editMessage(apiBase, chatId, promptId, describeOutcome(action, outcome)).catch(() => {});
+    }
+    return outcome.decision;
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Process a callback query (button press)
 // ---------------------------------------------------------------------------
 
@@ -861,6 +925,28 @@ async function processCallbackQuery(
   }
 
   if (!cq.data.startsWith("sc_")) return;
+
+  // Approval buttons (#98): only an ALLOWED_USERS answer settles a request.
+  const approvalButton = parseApprovalButton(cq.data);
+  if (approvalButton) {
+    const result = pendingApprovals.answer(approvalButton.id, String(cq.from.id), approvalButton.decision);
+    await fetch(`${apiBase}/answerCallbackQuery`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        callback_query_id: cq.id,
+        ...(result === "resolved"
+          ? {}
+          : {
+              text: result === "forbidden"
+                ? "Only allowed users can answer this approval request."
+                : "This approval request has expired.",
+              show_alert: true,
+            }),
+      }),
+    }).catch(() => {});
+    return;
+  }
 
   // Sprint 2: AskUserQuestion callback handling
   // Format: sc_ask_<stateKey>_<optionIndex>

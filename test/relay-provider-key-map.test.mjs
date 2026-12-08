@@ -82,5 +82,10 @@ describe("relay provider key map", () => {
       /env\[env_var\] = body\["api_key"\][\s\S]*?env\.pop\("SPORTSCLAW_LLM_GATEWAY", None\)/,
       "a per-request api_key must not be bypassed by the gateway credential"
     );
+    assert.match(
+      fn[0],
+      /env\[env_var\] = body\["api_key"\][\s\S]*?env\.pop\("GOOGLE_AUTH_MODE", None\)/,
+      "a per-request api_key must not be bypassed by the relay's Vertex identity"
+    );
   });
 });

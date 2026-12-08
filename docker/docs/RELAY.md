@@ -330,11 +330,16 @@ Provider and model can be overridden per-request via the query body.
 
 | Variable | When needed |
 |----------|-------------|
-| `GOOGLE_GENERATIVE_AI_API_KEY` | provider = `google` |
+| `GOOGLE_GENERATIVE_AI_API_KEY` | provider = `google`, unless `GOOGLE_AUTH_MODE=vertex` |
 | `ANTHROPIC_API_KEY` | provider = `anthropic` |
 | `OPENAI_API_KEY` | provider = `openai` |
 | `SPORTSCLAW_MCP_TOKEN_<SERVER>` | One per MCP server |
 | `GITHUB_PAT` | Private repo for skill guides (initContainer) |
+
+For provider `google` without a key, set `GOOGLE_AUTH_MODE=vertex` and `GOOGLE_VERTEX_PROJECT`
+(optional `GOOGLE_VERTEX_LOCATION`, default `global`) and give the pod Application Default
+Credentials, for example a workload identity config in `GOOGLE_APPLICATION_CREDENTIALS`. A request
+that carries its own `api_key` turns Vertex mode off for that run.
 
 ---
 

@@ -28,6 +28,17 @@ stderr is concurrently drained with only 64 KiB retained internally. Cancellatio
 or timeout kills the isolated subprocess group and reaps its leader. Remote work
 already accepted by another service is not undone by local process termination.
 
+Both query routes accept two optional per-run limits. `tools: "none"` offers
+the model no tools at all (no data, MCP, web or built-in tools, and no routing
+call), so it answers from the prompt, system prompt and history alone. Use it
+for short plan or routing answers. It cannot be combined with `slip`, `artifact`
+or `market`, which need their output tools. `max_turns` caps the run's model
+steps at an integer from 1 through `RELAY_MAX_QUERY_TURNS` (default and maximum
+25, the engine's own limit). A low cap can end a data run before it answers.
+Omitting both keeps the default run. The CLI equivalents are `--no-tools` and
+`--max-turns <n>`. Capabilities advertise them under `query` as
+`tools: ["none"]` and `max_turns`.
+
 `GET /api/capabilities` reports protocol version `1.0`, package engine version,
 build revision, installed skill names, configured per-server MCP allowlists,
 supported history modes, and query limits. A null `allowed_tools` with policy

@@ -42,7 +42,9 @@ Query body:
         "verbose": false,                  // optional, enable debug output
         "session_id": "opaque-id",         // optional, 1-128 printable chars
         "history_mode": "caller",          // optional, caller | engine
-        "history": [{"role": "user", "content": "..."}]  // caller mode, /api/query/sync only
+        "history": [{"role": "user", "content": "..."}],  // caller mode, /api/query/sync only
+        "tools": "none",                   // optional, offer the model no tools for this run
+        "max_turns": 3                     // optional, 1 to RELAY_MAX_QUERY_TURNS model steps
     }
 """
 
@@ -99,13 +101,18 @@ SPORTSCLAW_ENTRY = os.environ.get("SPORTSCLAW_ENTRY", "/app/dist/index.js")
 DEFAULT_TIMEOUT = int(os.environ.get("RELAY_TIMEOUT", 180))
 MAX_QUERY_TIMEOUT = int(os.environ.get("RELAY_MAX_QUERY_TIMEOUT", 300))
 MAX_QUERY_CONCURRENCY = int(os.environ.get("RELAY_MAX_QUERY_CONCURRENCY", 4))
+# Mirrors DEFAULT_CONFIG.maxTurns in src/types.ts: a caller can lower the step
+# limit, never raise it past the engine's own.
+ENGINE_MAX_TURNS = 25
+MAX_QUERY_TURNS = int(os.environ.get("RELAY_MAX_QUERY_TURNS", ENGINE_MAX_TURNS))
 MAX_PROMPT_CHARS = 20000
 # Mirrors src/caller-history.ts.
 MAX_HISTORY_ENTRIES = 40
 MAX_HISTORY_CHARS = 12000
 MAX_SESSION_ID_CHARS = 128
 HISTORY_CONTRACT = "structured-v1"
-if not 1 <= DEFAULT_TIMEOUT <= MAX_QUERY_TIMEOUT or MAX_QUERY_CONCURRENCY < 1:
+if (not 1 <= DEFAULT_TIMEOUT <= MAX_QUERY_TIMEOUT or MAX_QUERY_CONCURRENCY < 1
+        or not 1 <= MAX_QUERY_TURNS <= ENGINE_MAX_TURNS):
     raise ValueError("invalid relay query limits")
 AGENT_ID_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 AGENTS_AUTH_HEADER = "X-Auth-Token"
@@ -238,6 +245,16 @@ def query_guard(handler):
             for key in ("user_id", "provider", "model", "system_prompt", "format", "api_key"):
                 if key in body and (not isinstance(body[key], str) or len(body[key]) > MAX_PROMPT_CHARS):
                     raise ValueError(f"invalid {key}")
+            if "tools" in body:
+                if body["tools"] != "none":
+                    raise ValueError('tools must be "none"')
+                # Slips, artifacts and market cards need their output tools.
+                if any(key in body for key in ("slip", "artifact", "market")):
+                    raise ValueError('tools "none" cannot be combined with slip, artifact or market')
+            if "max_turns" in body:
+                turns = body["max_turns"]
+                if isinstance(turns, bool) or not isinstance(turns, int) or not 1 <= turns <= MAX_QUERY_TURNS:
+                    raise ValueError(f"max_turns must be an integer between 1 and {MAX_QUERY_TURNS}")
             if "slip" in body:
                 # Opt-in slip-turn-v1 rides with caller history only; refused before any spawn.
                 if body.get("history_mode") != "caller" or "history" not in body:
@@ -308,7 +325,10 @@ async def capabilities(request):
                       "max_output_bytes": MAX_OUTPUT_BYTES,
                       "max_history_entries": MAX_HISTORY_ENTRIES,
                       "max_history_characters": MAX_HISTORY_CHARS,
-                      "max_session_id_characters": MAX_SESSION_ID_CHARS},
+                      "max_session_id_characters": MAX_SESSION_ID_CHARS,
+                      # Optional per-run limits; omitting them keeps the default run.
+                      "tools": ["none"],
+                      "max_turns": MAX_QUERY_TURNS},
             # Readiness only: the decision credential itself is never disclosed.
             "decision": {"protocol_version": "1.0", "path": DECISION_ROUTE,
                          "data_policy": decision_data_policy(),
@@ -1034,6 +1054,11 @@ def _build_cmd(body: dict) -> list[str]:
     if body.get("_delegated") is True:
         cmd.append("--delegated")
 
+    if body.get("tools") == "none":
+        cmd.append("--no-tools")
+    if body.get("max_turns") is not None:
+        cmd.extend(["--max-turns", str(body["max_turns"])])
+
     system_prompt = body.get("system_prompt")
     if system_prompt:
         cmd.extend(["--system-prompt", system_prompt])
@@ -1153,8 +1178,9 @@ def _build_env(body: dict | None = None) -> dict[str, str]:
                 )
             env[env_var] = body["api_key"]
             # A caller's own key must be the one used: never route it via the
-            # shared AI Gateway credential.
+            # shared AI Gateway credential or the relay's own Vertex identity.
             env.pop("SPORTSCLAW_LLM_GATEWAY", None)
+            env.pop("GOOGLE_AUTH_MODE", None)
         if body.get("images") and body.get("history") is None:
             env["SPORTSCLAW_INBOUND_IMAGES"] = json.dumps(body["images"])
 

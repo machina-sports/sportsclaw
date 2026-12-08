@@ -111,6 +111,7 @@ import {
   DEFAULT_SKILLS,
 } from "./schema.js";
 import type { ToolProgressEvent, McpServerConfig, RunOptions } from "./types.js";
+import { DEFAULT_CONFIG } from "./types.js";
 import { validateCallerHistory, validateSessionId } from "./caller-history.js";
 import { parseSlipTurnInput, type SlipTurnResult } from "./slip-output.js";
 import { parseArtifactTurnInput, type ArtifactTurnResult } from "./artifact-output.js";
@@ -1299,6 +1300,15 @@ async function cmdDoctor(_opts?: { fromChat?: boolean }): Promise<void> {
       console.log(`    Set AZURE_FOUNDRY_API_KEY or run: ${pc.cyan("sportsclaw config")}`);
       allGood = false;
     }
+  } else if (provider === "google" && isGoogleVertexMode()) {
+    const project = process.env.GOOGLE_VERTEX_PROJECT?.trim();
+    if (project) {
+      const location = process.env.GOOGLE_VERTEX_LOCATION?.trim() || "global";
+      console.log(pc.green("  ✓") + ` Google auth: Vertex AI (Application Default Credentials), project ${project}, location ${location}`);
+    } else {
+      console.log(pc.red("  ✗") + " GOOGLE_AUTH_MODE=vertex but GOOGLE_VERTEX_PROJECT is not set");
+      allGood = false;
+    }
   } else if (apiKey) {
     console.log(pc.green("  ✓") + ` ${provider} API key configured`);
   } else {
@@ -1396,10 +1406,19 @@ function missingAuthMessage(resolved: ReturnType<typeof resolveConfig>): string 
   if (resolved.provider === "openai-compatible") {
     return "provider openai-compatible needs OPENAI_COMPATIBLE_BASE_URL (e.g. http://localhost:8000/v1); OPENAI_COMPATIBLE_API_KEY is optional.";
   }
+  if (resolved.provider === "google" && isGoogleVertexMode()) {
+    return "GOOGLE_AUTH_MODE=vertex needs GOOGLE_VERTEX_PROJECT (GOOGLE_VERTEX_LOCATION defaults to global).";
+  }
   return "No credentials configured. Run `sportsclaw config` or `sportsclaw login claude` first.";
 }
 
+/** GOOGLE_AUTH_MODE=vertex: provider google runs on Vertex AI with Application Default Credentials, no API key. */
+function isGoogleVertexMode(): boolean {
+  return (process.env.GOOGLE_AUTH_MODE || "").trim() === "vertex";
+}
+
 function hasUsableAuth(resolved: ReturnType<typeof resolveConfig>): boolean {
+  if (resolved.provider === "google" && isGoogleVertexMode()) return Boolean(process.env.GOOGLE_VERTEX_PROJECT?.trim());
   if (resolved.apiKey) return true;
   // Local compatible servers (vLLM, Ollama, ...) often need no key: the base URL is the credential.
   if (resolved.provider === "openai-compatible") return Boolean(process.env.OPENAI_COMPATIBLE_BASE_URL?.trim());
@@ -1523,6 +1542,10 @@ async function cmdHealth(args: string[]): Promise<void> {
     }
     if (authMode !== "entra_id" && !apiKey) {
       errors.push(`API key for provider "${provider}" is not configured.`);
+    }
+  } else if (provider === "google" && isGoogleVertexMode()) {
+    if (!process.env.GOOGLE_VERTEX_PROJECT?.trim()) {
+      errors.push("GOOGLE_VERTEX_PROJECT is not configured (GOOGLE_AUTH_MODE=vertex).");
     }
   } else if (!apiKey) {
     errors.push(`API key for provider "${provider}" is not configured.`);
@@ -2467,6 +2490,26 @@ export function takeOneShotUserId(args: string[]): string | undefined {
   return userId;
 }
 
+/**
+ * Per-run limits for one-shot queries: --no-tools offers the model no tools at
+ * all (it answers from the prompt alone); --max-turns <n> lowers the step
+ * limit, never above the engine default. Removes them from `args`.
+ */
+export function takeRunLimits(args: string[]): { noTools: boolean; maxTurns?: number } {
+  const noTools = args.includes("--no-tools");
+  while (args.includes("--no-tools")) args.splice(args.indexOf("--no-tools"), 1);
+  const turnsIdx = args.indexOf("--max-turns");
+  if (turnsIdx < 0) return { noTools };
+  const raw = args[turnsIdx + 1];
+  const limit = DEFAULT_CONFIG.maxTurns;
+  if (raw === undefined || !/^[0-9]+$/.test(raw) || Number(raw) < 1 || Number(raw) > limit) {
+    throw new Error(`--max-turns must be an integer between 1 and ${limit}`);
+  }
+  args.splice(turnsIdx, 2);
+  if (args.includes("--max-turns")) throw new Error("--max-turns may be given only once");
+  return { noTools, maxTurns: Number(raw) };
+}
+
 /** Parse --session-id <id>: an opaque caller session, independent of --user. */
 export function takeOneShotSessionId(args: string[]): string | undefined {
   const idx = args.indexOf("--session-id");
@@ -2792,10 +2835,13 @@ async function cmdQuery(args: string[]): Promise<void> {
     args.splice(systemPromptIdx, 2);
   }
 
-  // Sampling pins (--temperature, --seed); invalid values fail before any call.
+  // Sampling pins (--temperature, --seed) and run limits (--no-tools,
+  // --max-turns); invalid values fail before any call.
   let sampling;
+  let runLimits: ReturnType<typeof takeRunLimits>;
   try {
     sampling = takeSamplingArgs(args);
+    runLimits = takeRunLimits(args);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (forceJson || forcePipe || !process.stdout.isTTY) {
@@ -2862,6 +2908,9 @@ async function cmdQuery(args: string[]): Promise<void> {
       allowTrading: true,
       yoloMode,
       sampling,
+      // An empty allowlist removes every tool: built-in, sport, MCP and web.
+      ...(runLimits.noTools ? { toolAllowlist: [] } : {}),
+      ...(runLimits.maxTurns ? { maxTurns: runLimits.maxTurns } : {}),
     });
   } catch (err) {
     // Model/provider misconfiguration (e.g. openai-compatible without a model).
@@ -3537,6 +3586,8 @@ function printHelp(): void {
   console.log("  --agent <id>     Select exactly one active native agent");
   console.log("  --temperature <n> Pin sampling temperature (0-2) for every model call");
   console.log("  --seed <n>       Pin the sampling seed where the provider supports one");
+  console.log("  --no-tools       Offer the model no tools; it answers from the prompt alone");
+  console.log(`  --max-turns <n>  Cap the run at n model steps (1-${DEFAULT_CONFIG.maxTurns})`);
   console.log("  --help, -h       Show this help message");
   console.log("");
   console.log("Configuration:");
@@ -3548,7 +3599,10 @@ function printHelp(): void {
   console.log("  sportsclaw_MODEL        Model override (default: depends on provider)");
   console.log("  ANTHROPIC_API_KEY       API key for Anthropic (required when provider=anthropic)");
   console.log("  OPENAI_API_KEY          API key for OpenAI (required when provider=openai)");
-  console.log("  GOOGLE_GENERATIVE_AI_API_KEY  API key for Google Gemini (required when provider=google)");
+  console.log("  GOOGLE_GENERATIVE_AI_API_KEY  API key for Google Gemini (when provider=google, auth mode api_key)");
+  console.log("  GOOGLE_AUTH_MODE        api_key (default) | vertex (Vertex AI via Application Default Credentials)");
+  console.log("  GOOGLE_VERTEX_PROJECT   Google Cloud project (required when GOOGLE_AUTH_MODE=vertex)");
+  console.log("  GOOGLE_VERTEX_LOCATION  Vertex location (default: global)");
   console.log("  AZURE_FOUNDRY_API_KEY   API key for Azure Foundry (when provider=azure-foundry, auth mode api_key)");
   console.log("  OPENAI_COMPATIBLE_BASE_URL  Chat Completions endpoint, e.g. http://localhost:8000/v1 (provider=openai-compatible)");
   console.log("  OPENAI_COMPATIBLE_API_KEY   Optional bearer key for that endpoint");

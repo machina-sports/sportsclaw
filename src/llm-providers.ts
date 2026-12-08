@@ -29,6 +29,7 @@
 import { anthropic, createAnthropic } from "@ai-sdk/anthropic";
 import { openai, createOpenAI } from "@ai-sdk/openai";
 import { google, createGoogleGenerativeAI } from "@ai-sdk/google";
+import { createVertex } from "@ai-sdk/google-vertex";
 import { resolveGoogleFallbackSettings, withGoogleFallback } from "./google-fallback.js";
 import { isGatewayRoutable, resolveGatewayModel, resolveGatewaySettings } from "./llm-gateway.js";
 
@@ -228,6 +229,52 @@ export interface ResolvedModelAuth {
     tokens: ClaudeCodeOAuthTokens;
     tokenSource: "file" | "keychain";
   };
+}
+
+// ---------------------------------------------------------------------------
+// Google on Vertex AI (keyless)
+// ---------------------------------------------------------------------------
+
+/** Vertex location used when GOOGLE_VERTEX_LOCATION is unset. */
+export const GOOGLE_VERTEX_DEFAULT_LOCATION = "global";
+
+export interface GoogleVertexConfig {
+  project: string | undefined;
+  location: string;
+}
+
+/**
+ * GOOGLE_AUTH_MODE=vertex sends provider `google` to Vertex AI instead of the
+ * Gemini API. Credentials come from Application Default Credentials (for
+ * example GOOGLE_APPLICATION_CREDENTIALS pointing at a workload identity
+ * config); no API key is read. Returns undefined in the default api_key mode.
+ */
+export function resolveGoogleVertexConfig(
+  env: Record<string, string | undefined> = process.env,
+): GoogleVertexConfig | undefined {
+  const mode = (env.GOOGLE_AUTH_MODE ?? "").trim() || "api_key";
+  if (mode === "api_key") return undefined;
+  if (mode !== "vertex") {
+    throw new Error(`GOOGLE_AUTH_MODE "${mode}" is invalid; use "api_key" or "vertex".`);
+  }
+  return {
+    project: env.GOOGLE_VERTEX_PROJECT?.trim() || undefined,
+    location: env.GOOGLE_VERTEX_LOCATION?.trim() || GOOGLE_VERTEX_DEFAULT_LOCATION,
+  };
+}
+
+function resolveGoogleModel(modelId: string) {
+  // Overload fallback is opt-in via env (see google-fallback.ts). Its
+  // `/models/<id>:` rewrite matches both Gemini API and Vertex paths.
+  const fallback = resolveGoogleFallbackSettings();
+  const fetchOption = fallback ? { fetch: withGoogleFallback(fallback) } : {};
+  const vertex = resolveGoogleVertexConfig();
+  if (vertex) {
+    if (!vertex.project) throw new Error("GOOGLE_AUTH_MODE=vertex needs GOOGLE_VERTEX_PROJECT.");
+    return createVertex({ project: vertex.project, location: vertex.location, ...fetchOption })(modelId);
+  }
+  if (!fallback) return google(modelId);
+  return createGoogleGenerativeAI(fetchOption)(modelId);
 }
 
 // ---------------------------------------------------------------------------
@@ -529,12 +576,8 @@ export function resolveModel(
       }
       return openai(modelId);
     }
-    case "google": {
-      // Overload fallback is opt-in via env (see google-fallback.ts).
-      const fallback = resolveGoogleFallbackSettings();
-      if (!fallback) return google(modelId);
-      return createGoogleGenerativeAI({ fetch: withGoogleFallback(fallback) })(modelId);
-    }
+    case "google":
+      return resolveGoogleModel(modelId);
     case "azure-foundry":
       return resolveAzureFoundryModel(modelId);
     case "openai-compatible": {
