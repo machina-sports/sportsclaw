@@ -135,6 +135,22 @@ image-specific `AZURE_FOUNDRY_IMAGE_BASE_URL`) at an OpenAI-style `/openai/v1` e
 chat model uses an Anthropic-style `/anthropic` endpoint, keep that as `AZURE_FOUNDRY_BASE_URL` and
 set `AZURE_FOUNDRY_IMAGE_BASE_URL` separately.
 
+### Google on Vertex AI (no API key)
+
+Set `GOOGLE_AUTH_MODE=vertex` to send the `google` provider's model calls to Vertex AI instead of
+the Gemini API. Credentials come from Application Default Credentials (`gcloud auth
+application-default login`, a service account, or a workload identity config in
+`GOOGLE_APPLICATION_CREDENTIALS`); `GOOGLE_GENERATIVE_AI_API_KEY` is not used for them.
+
+| Variable | Purpose |
+| --- | --- |
+| `GOOGLE_AUTH_MODE` | `api_key` (default) or `vertex`. |
+| `GOOGLE_VERTEX_PROJECT` | Google Cloud project that runs the calls (required in `vertex` mode). |
+| `GOOGLE_VERTEX_LOCATION` | Vertex location (default `global`). |
+
+This covers the main model only. Image generation, Veo video and Gemini decisions still call the
+Gemini API and need `GOOGLE_GENERATIVE_AI_API_KEY`.
+
 ## Reuse your Claude Code session
 
 If you already use Claude Code, you can skip the API key entirely and reuse that login:
