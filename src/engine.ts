@@ -1530,6 +1530,9 @@ export class sportsclawEngine {
     memoryBlock?: string,
     abortSignal?: AbortSignal
   ): Promise<{ activeTools?: string[]; decision?: RouteDecision; routeMeta?: RouteMeta }> {
+    // No tools offered (e.g. an empty allowlist from --no-tools): there is
+    // nothing to route between, so skip the router's model call.
+    if (toolNames.length === 0) return { activeTools: [] };
     let installedSkills = this.registry.getInstalledSkills();
     // A tool allowlist narrows what the router may pick: a skill none of whose
     // tools survived the allowlist cannot serve this turn, and routing to it
