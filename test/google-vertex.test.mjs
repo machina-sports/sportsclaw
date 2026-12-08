@@ -22,6 +22,8 @@ const ENV_KEYS = [
   "GOOGLE_AUTH_MODE",
   "GOOGLE_VERTEX_PROJECT",
   "GOOGLE_VERTEX_LOCATION",
+  "GOOGLE_CLOUD_PROJECT",
+  "GCLOUD_PROJECT",
   "GOOGLE_APPLICATION_CREDENTIALS",
   "GOOGLE_GENERATIVE_AI_API_KEY",
   "SPORTSCLAW_LLM_GATEWAY",
@@ -129,5 +131,35 @@ describe("resolveModel(google) in vertex mode", () => {
     assert.equal(url.searchParams.get("key"), null);
     assert.equal(call.headers.get("authorization"), "Bearer adc-token");
     assert.equal(call.headers.get("x-goog-api-key"), null);
+  });
+
+  it("gives Google auth the Vertex project so it never looks the project up", async () => {
+    // Workload identity: without a project id, google-auth-library resolves one
+    // through Cloud Resource Manager, which may be disabled in the pool project.
+    delete process.env.GOOGLE_CLOUD_PROJECT;
+    delete process.env.GCLOUD_PROJECT;
+    let seenProjectId;
+    GoogleAuth.prototype.getClient = async function () {
+      seenProjectId = await Promise.race([
+        this.getProjectId(),
+        new Promise((resolve) => setTimeout(() => resolve("<lookup did not finish>"), 2000)),
+      ]).catch((err) => `<lookup failed: ${err.message}>`);
+      return { getAccessToken: async () => ({ token: "adc-token" }) };
+    };
+    process.env.GOOGLE_AUTH_MODE = "vertex";
+    process.env.GOOGLE_VERTEX_PROJECT = "demo-project";
+    delete process.env.SPORTSCLAW_LLM_GATEWAY;
+    delete process.env.SPORTSCLAW_GOOGLE_FALLBACK_MODELS;
+    globalThis.fetch = async (input) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (new URL(url).host !== "aiplatform.googleapis.com") throw new Error(`unexpected request to ${url}`);
+      return Response.json({
+        candidates: [{ content: { role: "model", parts: [{ text: "OK" }] }, finishReason: "STOP" }],
+        usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 },
+      });
+    };
+
+    await generateText({ model: resolveModel("google", "gemini-3.5-flash"), prompt: "ping" });
+    assert.equal(seenProjectId, "demo-project");
   });
 });

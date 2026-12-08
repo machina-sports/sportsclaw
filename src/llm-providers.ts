@@ -271,7 +271,15 @@ function resolveGoogleModel(modelId: string) {
   const vertex = resolveGoogleVertexConfig();
   if (vertex) {
     if (!vertex.project) throw new Error("GOOGLE_AUTH_MODE=vertex needs GOOGLE_VERTEX_PROJECT.");
-    return createVertex({ project: vertex.project, location: vertex.location, ...fetchOption })(modelId);
+    // projectId keeps google-auth-library from looking the project up through
+    // Cloud Resource Manager, which fails under workload identity when that API
+    // is off in the pool's project.
+    return createVertex({
+      project: vertex.project,
+      location: vertex.location,
+      googleAuthOptions: { projectId: vertex.project },
+      ...fetchOption,
+    })(modelId);
   }
   if (!fallback) return google(modelId);
   return createGoogleGenerativeAI(fetchOption)(modelId);
