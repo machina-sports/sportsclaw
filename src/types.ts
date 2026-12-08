@@ -963,6 +963,13 @@ export interface RunOptions {
   context?: HostContextBlock[];
   /** Platform the request arrived on (used by alert-subscription tools). */
   platform?: "telegram" | "discord" | "cli";
+  /**
+   * Asks a person to approve a gated tool call (write_file, execute_command, a
+   * needsApproval tool) while the run waits, then returns their decision. The
+   * call runs with exactly the arguments shown. Without it, only an interactive
+   * CLI terminal can approve; everywhere else the gate denies.
+   */
+  requestApproval?: (action: string, description: string) => Promise<"allow-once" | "allow-always" | "deny">;
   /** Delivery target id for proactive alerts (e.g. Telegram chat_id). */
   chatId?: string;
   /** @deprecated Use onProgress instead */

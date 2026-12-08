@@ -38,6 +38,15 @@ import {
   loadSuspendedState,
   clearSuspendedState,
 } from "../ask.js";
+import type { ApprovalDecision } from "../approval.js";
+import {
+  APPROVAL_BUTTONS,
+  PendingApprovals,
+  approvalButtonId,
+  describeOutcome,
+  formatApprovalPrompt,
+  parseApprovalButton,
+} from "./approvals.js";
 import {
   getAllowedUsers,
   ButtonContextStore,
@@ -265,6 +274,34 @@ export async function startDiscordListener(): Promise<void> {
   }
 
   // ---------------------------------------------------------------------------
+  // Approval buttons for gated tools (#98): the run waits for an allowed user
+  // ---------------------------------------------------------------------------
+
+  const pendingApprovals = new PendingApprovals();
+
+  /** requestApproval for one message's run: asks in its channel, waits for an ALLOWED_USERS answer. */
+  function discordApproval(message: import("discord.js").Message) {
+    return async (action: string, description: string): Promise<ApprovalDecision> => {
+      const text = formatApprovalPrompt(action, description, 2000, { codeBlock: true });
+      const opened = text ? pendingApprovals.open(allowedUsers) : null;
+      if (!text || !opened) return "deny";
+      const row = new ActionRowBuilder<import("discord.js").ButtonBuilder>().addComponents(
+        APPROVAL_BUTTONS.map(({ decision, label }) =>
+          new ButtonBuilder()
+            .setCustomId(approvalButtonId(opened.id, decision))
+            .setLabel(label)
+            .setStyle(decision === "deny" ? ButtonStyle.Danger : decision === "allow-once" ? ButtonStyle.Primary : ButtonStyle.Secondary)
+        )
+      );
+      const prompt = await safeSend(message, { content: text, components: [row] });
+      if (!prompt) pendingApprovals.cancel(opened.id);
+      const outcome = await opened.outcome;
+      await prompt?.edit({ content: describeOutcome(action, outcome), components: [] }).catch(() => {});
+      return outcome.decision;
+    };
+  }
+
+  // ---------------------------------------------------------------------------
   // Send generated images/videos as Discord file attachments
   // ---------------------------------------------------------------------------
 
@@ -464,6 +501,23 @@ export async function startDiscordListener(): Promise<void> {
 
     const { customId } = interaction;
     if (!customId.startsWith("sc_")) return;
+
+    // --- Approval buttons (#98): only an ALLOWED_USERS answer settles a request ---
+    const approvalButton = parseApprovalButton(customId);
+    if (approvalButton) {
+      const result = pendingApprovals.answer(approvalButton.id, interaction.user.id, approvalButton.decision);
+      if (result === "resolved") {
+        await interaction.deferUpdate().catch(() => {});
+        return;
+      }
+      await interaction.reply({
+        content: result === "forbidden"
+          ? "Only allowed users can answer this approval request."
+          : "This approval request has expired.",
+        ephemeral: true,
+      });
+      return;
+    }
 
     // --- Sprint 2: AskUserQuestion response handling ---
     if (customId.startsWith("sc_ask_")) {
@@ -770,6 +824,7 @@ export async function startDiscordListener(): Promise<void> {
         sessionId: userId,
         platform: "discord",
         chatId: String(message.channel.id),
+        requestApproval: discordApproval(message),
       });
 
       await sendGameResponse(response, prompt, userId, message);

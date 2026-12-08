@@ -2536,6 +2536,8 @@ export class sportsclawEngine {
     queryProvenanceThisTurn?: Map<string, QueryProvenance>,
     /** Sees each successful registry result whole, with the time it was really fetched. A pure observer. */
     observeToolResult?: (toolName: string, content: string, fetchedAtMs: number) => void,
+    /** Asks a person to approve a gated call while the run waits (chat listeners). */
+    requestApproval?: RunOptions["requestApproval"],
   ): ToolSet {
     const toolMap: ToolSet = {};
     const config = this.config;
@@ -2547,11 +2549,12 @@ export class sportsclawEngine {
     // Web tools wait until a data tool has been tried this turn (see web-coverage.ts).
     let dataToolTried = false;
 
-    // Interactive approval prompting is only safe on an interactive CLI terminal.
-    // Everywhere else (operator daemon, piped input, Discord/Telegram) the gate
-    // fails closed with an actionable denial.
-    const interactiveApproval =
-      (runPlatform ?? "cli") === "cli" && !!process.stdin.isTTY;
+    // Approval prompting: an interactive CLI terminal, or a caller-supplied
+    // requestApproval (Discord/Telegram buttons). Everywhere else (operator
+    // daemon, piped input) the gate fails closed with an actionable denial.
+    const approvalOptions = requestApproval
+      ? { interactive: true, prompt: requestApproval }
+      : { interactive: (runPlatform ?? "cli") === "cli" && !!process.stdin.isTTY };
 
     for (const spec of registry.getAllToolSpecs()) {
       toolMap[spec.name] = defineTool({
@@ -2593,7 +2596,7 @@ export class sportsclawEngine {
               `Execution of ${spec.name} with arguments: ${JSON.stringify(args)}`,
               runPlatform ?? "cli",
               runUserId ?? "anonymous",
-              { interactive: interactiveApproval }
+              approvalOptions
             );
           }
 
@@ -4742,7 +4745,7 @@ export class sportsclawEngine {
           `Write file to ${filePath} (${fileContent.length} bytes)`,
           agenticPlatform,
           agenticUserId,
-          { interactive: interactiveApproval }
+          approvalOptions
         );
         return executeWriteFile(filePath, fileContent);
       },
@@ -4840,10 +4843,11 @@ export class sportsclawEngine {
         // fail-closed denial otherwise), then execute.
         await gateApproval(
           "execute_command",
-          `Execute command: ${cmd.length > 120 ? cmd.slice(0, 120) + "..." : cmd}`,
+          // In full: an approver must see exactly what will run.
+          `Execute command: ${cmd}`,
           agenticPlatform,
           agenticUserId,
-          { interactive: interactiveApproval }
+          approvalOptions
         );
         return runCommand();
       },
@@ -5948,6 +5952,7 @@ export class sportsclawEngine {
       succeededToolResultsThisTurn,
       queryProvenanceThisTurn,
       market ? (toolName, content, fetchedAtMs) => market.collector.record(toolName, content, fetchedAtMs) : undefined,
+      options?.requestApproval,
     );
     if ((options?.delegationDepth ?? 0) > 0) {
       delete tools.spawn_subagent;
