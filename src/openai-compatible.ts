@@ -73,6 +73,37 @@ export function resolveOpenAICompatibleSettings(
   return { baseURL, apiKey: key || PLACEHOLDER_KEY, apiKeyProvided: Boolean(key), modelId: model };
 }
 
+/**
+ * Model ids the server lists at GET {base}/models (OpenAI shape: `{ data: [{ id }] }`),
+ * sorted and deduplicated. Returns [] when the server does not list models, errors,
+ * or does not answer in time: listing is a convenience, never a requirement.
+ */
+export async function listCompatibleModels(
+  baseURL: string,
+  apiKey?: string,
+  opts: { fetch?: typeof fetch; timeoutMs?: number } = {},
+): Promise<string[]> {
+  const doFetch = opts.fetch ?? fetch;
+  const headers: Record<string, string> = { accept: "application/json" };
+  if (apiKey?.trim()) headers.authorization = `Bearer ${apiKey.trim()}`;
+  try {
+    const res = await doFetch(`${baseURL}/models`, {
+      headers,
+      signal: AbortSignal.timeout(opts.timeoutMs ?? 5000),
+    });
+    if (!res.ok) return [];
+    const body = (await res.json()) as { data?: unknown };
+    if (!Array.isArray(body?.data)) return [];
+    const ids = body.data
+      .map((m) => (m && typeof m === "object" ? (m as { id?: unknown }).id : undefined))
+      .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+      .map((id) => id.trim());
+    return [...new Set(ids)].sort();
+  } catch {
+    return [];
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Endpoint host for run manifests
 // ---------------------------------------------------------------------------

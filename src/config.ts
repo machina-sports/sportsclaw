@@ -41,6 +41,12 @@ import {
   setAnthropicAuthMethod,
 } from "./credentials.js";
 import { inspectClaudeCodeSession } from "./anthropic-oauth.js";
+import {
+  OPENAI_COMPATIBLE_API_KEY_ENV,
+  OPENAI_COMPATIBLE_BASE_URL_ENV,
+  listCompatibleModels,
+  normalizeCompatibleBaseUrl,
+} from "./openai-compatible.js";
 
 // ---------------------------------------------------------------------------
 // Config shape persisted to disk
@@ -480,7 +486,8 @@ export async function runConfigFlow(): Promise<CLIConfig> {
     console.log(`  ${pc.dim("Provider")}     ${savedConfig.provider}${savedConfig.model ? ` (${savedConfig.model})` : ""}`);
     const authLabel = oauthActive
       ? pc.green("Claude Code OAuth")
-      : savedConfig.apiKey
+      : savedConfig.apiKey ||
+          (savedConfig.provider === "openai-compatible" && hasApiKey(savedConfig, "openai-compatible"))
         ? pc.green("API key configured")
         : pc.yellow("missing");
     console.log(`  ${pc.dim("Auth")}         ${authLabel}`);
@@ -855,6 +862,12 @@ function hasApiKey(savedConfig: CLIConfig, prov: LLMProvider): boolean {
     const baseUrl = process.env.AZURE_FOUNDRY_BASE_URL || env.AZURE_FOUNDRY_BASE_URL;
     if (authMode === "entra_id" && baseUrl) return true;
   }
+  // OpenAI-compatible servers often need no key: the base URL is what matters.
+  if (prov === "openai-compatible") {
+    const baseUrl =
+      process.env[OPENAI_COMPATIBLE_BASE_URL_ENV] || parseEnvFile(ENV_PATH)[OPENAI_COMPATIBLE_BASE_URL_ENV];
+    if (baseUrl?.trim()) return true;
+  }
   // For Anthropic, an active Claude Code OAuth opt-in counts as authenticated.
   if (prov === "anthropic" && getAuthMethods().anthropic === "oauth_claude_code") {
     if (inspectClaudeCodeSession().available) return true;
@@ -916,6 +929,7 @@ async function configureProvider(savedConfig: CLIConfig): Promise<{
       { value: "openai", label: "OpenAI", hint: hasApiKey(savedConfig, "openai") ? "GPT · authenticated" : "GPT" },
       { value: "google", label: "Google", hint: hasApiKey(savedConfig, "google") ? "Gemini · authenticated" : "Gemini" },
       { value: "azure-foundry", label: "Azure Foundry", hint: hasApiKey(savedConfig, "azure-foundry") ? "Microsoft Foundry / Azure OpenAI · authenticated" : "Microsoft Foundry / Azure OpenAI" },
+      { value: "openai-compatible", label: "OpenAI-compatible server", hint: hasApiKey(savedConfig, "openai-compatible") ? "NIM, vLLM, Ollama, ... · configured" : "NIM, vLLM, Ollama, any Chat Completions server" },
     ],
     initialValue: savedConfig.provider || undefined,
   });
@@ -929,6 +943,12 @@ async function configureProvider(savedConfig: CLIConfig): Promise<{
   // deployment name (deployments are user-defined, not a fixed model list).
   if (provider === "azure-foundry") {
     return configureAzureFoundry(savedConfig);
+  }
+
+  // OpenAI-compatible servers have their own base URL, an optional key and
+  // server-defined model ids (no default).
+  if (provider === "openai-compatible") {
+    return configureOpenAICompatible(savedConfig);
   }
 
   const model = await promptModelSelection(provider as LLMProvider, savedConfig);
@@ -1142,6 +1162,109 @@ async function configureAzureFoundry(savedConfig: CLIConfig): Promise<{
   }
 
   return { provider: "azure-foundry", model, apiKey };
+}
+
+/** The prompt functions `configureOpenAICompatible` uses; tests pass stubs. */
+export type OpenAICompatiblePrompts = Pick<typeof p, "text" | "password" | "confirm" | "select" | "isCancel" | "cancel" | "log">;
+
+/**
+ * OpenAI-compatible server setup (NIM, vLLM, Ollama, ...). Collects the base
+ * URL, an optional key and a required model id, offering the ids the server
+ * lists at GET {base}/models when it lists any. The base URL goes to
+ * `~/.sportsclaw/.env`; the key is returned to be saved in config.json like
+ * other providers and is only ever stored as OPENAI_COMPATIBLE_API_KEY, never
+ * as OPENAI_API_KEY.
+ */
+export async function configureOpenAICompatible(
+  savedConfig: CLIConfig,
+  ui: OpenAICompatiblePrompts = p,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{
+  provider: LLMProvider;
+  model: string;
+  apiKey: string;
+}> {
+  const cancelled = (): never => { ui.cancel("Cancelled."); process.exit(0); };
+  const sameProvider = savedConfig.provider === "openai-compatible";
+
+  const baseUrlInput = await ui.text({
+    message: "Server base URL (OpenAI Chat Completions API):",
+    placeholder: "http://localhost:8000/v1",
+    initialValue:
+      process.env[OPENAI_COMPATIBLE_BASE_URL_ENV] || parseEnvFile(ENV_PATH)[OPENAI_COMPATIBLE_BASE_URL_ENV] || "",
+    validate: (val) => {
+      try {
+        normalizeCompatibleBaseUrl(val);
+        return undefined;
+      } catch (err) {
+        return (err as Error).message;
+      }
+    },
+  });
+  if (ui.isCancel(baseUrlInput)) cancelled();
+  const baseUrl = normalizeCompatibleBaseUrl(baseUrlInput as string);
+
+  // The key is optional: local servers (vLLM, Ollama, ...) often need none.
+  const existingKey =
+    process.env[OPENAI_COMPATIBLE_API_KEY_ENV] || (sameProvider ? savedConfig.apiKey : undefined);
+  let apiKey = "";
+  let keepExisting = false;
+  if (existingKey && existingKey.trim().length > 0) {
+    const keep = await ui.confirm({
+      message: `${OPENAI_COMPATIBLE_API_KEY_ENV} is already set. Keep it?`,
+      initialValue: true,
+    });
+    if (ui.isCancel(keep)) cancelled();
+    keepExisting = keep === true;
+    if (keepExisting) apiKey = existingKey.trim();
+  }
+  if (!keepExisting) {
+    const newKey = await ui.password({
+      message: `Paste your ${OPENAI_COMPATIBLE_API_KEY_ENV} (leave blank if the server needs none):`,
+    });
+    if (ui.isCancel(newKey)) cancelled();
+    apiKey = ((newKey as string | undefined) ?? "").trim();
+  }
+
+  // Model ids are server-defined, so there is no default. Offer the server's
+  // own list when it has one; otherwise ask for the id.
+  const savedModel = sameProvider ? savedConfig.model : undefined;
+  const served = await listCompatibleModels(baseUrl, apiKey, { fetch: fetchImpl });
+  let model = "";
+  if (served.length > 0) {
+    const choice = await ui.select({
+      message: `Which model? (${served.length} listed by the server)`,
+      options: [
+        ...served.map((id) => ({ value: id, label: id })),
+        { value: CUSTOM_MODEL_VALUE, label: "Other model id", hint: "type an id the server serves" },
+      ],
+      initialValue: savedModel && served.includes(savedModel) ? savedModel : served[0],
+      maxItems: 12,
+    });
+    if (ui.isCancel(choice)) cancelled();
+    if (choice !== CUSTOM_MODEL_VALUE) model = choice as string;
+  } else {
+    ui.log.info(`${baseUrl}/models did not list any models; enter the model id the server serves.`);
+  }
+  if (!model) {
+    const typed = await ui.text({
+      message: "Model id:",
+      placeholder: "meta/llama-3.3-70b-instruct",
+      initialValue: savedModel ?? "",
+      validate: (val) => (!val?.trim() ? "Model id is required." : undefined),
+    });
+    if (ui.isCancel(typed)) cancelled();
+    model = (typed as string).trim();
+  }
+
+  writeEnvVar(ENV_PATH, OPENAI_COMPATIBLE_BASE_URL_ENV, baseUrl);
+  // Keep .env in sync so a stale key there doesn't shadow the wizard's choice.
+  const sync = syncTokenToEnvFile(OPENAI_COMPATIBLE_API_KEY_ENV, apiKey);
+  if (sync === "updated") {
+    ui.log.warn(`Rewrote stale ${OPENAI_COMPATIBLE_API_KEY_ENV} in ~/.sportsclaw/.env to match.`);
+  }
+
+  return { provider: "openai-compatible", model, apiKey };
 }
 
 async function configurePython(_savedConfig: CLIConfig): Promise<string> {
