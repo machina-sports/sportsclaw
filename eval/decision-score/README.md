@@ -1,9 +1,13 @@
 # Decision-score evaluation
 
 An offline harness that scores the quality of a sports pick's reasoning against
-the evidence the pick carried. It uses Gemini Decisions (`gemini-decision-1`) to
-ask three `noul` propositions in a single call and reads each back as a 0-1
-score (higher is better).
+the evidence the pick carried. It asks three `noul` propositions in a single
+decision call and reads each back as a 0-1 score (higher is better).
+
+Decisions go through the relay's typed decision boundary (`POST /api/decide`),
+never a raw model call: the relay owns the provider, model, credential, cloud
+consent and deadline. This harness holds no model key — only the relay URL and
+the relay API token. It has no third-party dependency (standard library only).
 
 ## The three dimensions
 
@@ -27,11 +31,15 @@ Each pick is also flagged for human review when **mean < 0.60** *or*
 
 ## Running it
 
-```bash
-pip install google-genai
-export GEMINI_API_KEY=...        # or GOOGLE_API_KEY (your AI Studio key)
+The relay must expose `/api/decide` with cloud egress opted in
+(`SPORTSCLAW_DECISION_DATA_POLICY=cloud_allowed`); otherwise every call comes
+back refused as `local_only`.
 
-# 1) Smoke test without spending a call: validate the dataset + print the prompts
+```bash
+export SPORTSCLAW_DECISION_URL=https://<relay-host>   # relay exposing /api/decide
+export SPORTSCLAW_DECISION_TOKEN=...                  # relay API token (sent as X-Auth-Token)
+
+# 1) Smoke test without any call: validate the dataset + print the prompts
 python run_score_eval.py --dry-run
 
 # 2) Run the illustrative sample to check the wiring end to end:
@@ -43,7 +51,7 @@ python run_score_eval.py
 ```
 
 Outputs: `results.json` + `results.md` (per-pick table, pass/fail, the review
-flag, grounded vs ungrounded means, p50 latency, cost).
+flag, grounded vs ungrounded means, p50 latency).
 
 ## The dataset (`picks.json`)
 
@@ -57,8 +65,9 @@ validate the script. The real dataset (`picks.json`) and the run outputs
 ## Tests
 
 ```bash
-python -m pytest eval/decision-score/ -q
+python3 -m unittest discover -s eval/decision-score -p 'test_*.py'
 ```
 
-The tests are fully offline (no network, no `google-genai`): they cover
-`summarize`, the `review` flag, and the defensive `read_score`.
+The tests are fully offline (no network, no model call): `run_one` is driven
+with a fake decider, and they cover `read_score`, the `review` flag,
+`summarize` and `build_state`.

@@ -1,88 +1,132 @@
-"""Offline tests for the decision-score harness. No network, no google-genai."""
+"""Offline tests for the decision-score harness.
 
-import pytest
+No network and no third-party dependency: the live path (/api/decide) is never
+touched — `run_one` is driven with a fake decider. Stdlib unittest only.
 
-import run_score_eval as ev
+Run: python3 -m unittest discover -s eval/decision-score -p 'test_*.py'
+"""
+
+import json
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import run_score_eval as ev  # noqa: E402
 
 
 class FakeNoul:
-    """Mimics a NoulAnswer: `.noul` is the score, `.confidence` the self-rating."""
+    """Mimics a NoulAnswer object: `.noul` is the score."""
 
-    def __init__(self, noul, confidence=None):
+    def __init__(self, noul):
         self.noul = noul
-        if confidence is not None:
-            self.confidence = confidence
 
 
-def test_read_score_from_object():
-    assert ev.read_score(FakeNoul(0.72)) == 0.72
+def ok_result(reason, confidence, risk, model="jev-test"):
+    """A typed /api/decide success envelope with three noul answers."""
+    return {
+        "ok": True,
+        "model": model,
+        "answers": {
+            "reason": {"type": "noul", "noul": reason},
+            "confidence": {"type": "noul", "noul": confidence},
+            "risk": {"type": "noul", "noul": risk},
+        },
+        "receipt": {"provider": "jev", "status": "answered"},
+    }
 
 
-def test_read_score_from_dict():
-    assert ev.read_score({"probability": 0.5}) == 0.5
+class ReadScore(unittest.TestCase):
+    def test_from_noul_dict(self):
+        self.assertEqual(ev.read_score({"type": "noul", "noul": 0.72}), 0.72)
+
+    def test_from_object(self):
+        self.assertEqual(ev.read_score(FakeNoul(0.72)), 0.72)
+
+    def test_from_probability_dict(self):
+        self.assertEqual(ev.read_score({"probability": 0.5}), 0.5)
+
+    def test_from_probabilities_map(self):
+        self.assertEqual(ev.read_score({"probabilities": {"true": 0.8, "false": 0.2}}), 0.8)
+
+    def test_raises_on_unreadable_shape(self):
+        with self.assertRaises(ValueError):
+            ev.read_score(object())
 
 
-def test_read_score_from_probabilities_map():
-    class A:
-        probabilities = {"true": 0.8, "false": 0.2}
+class NeedsReview(unittest.TestCase):
+    def test_low_mean_flags(self):
+        self.assertTrue(ev.needs_review(0.55, {"reason": 0.6, "confidence": 0.5, "risk": 0.55}))
 
-    assert ev.read_score(A()) == 0.8
+    def test_low_reason_flags_even_if_mean_passes(self):
+        scores = {"reason": 0.3, "confidence": 0.9, "risk": 0.9}
+        mean = round(sum(scores.values()) / 3, 3)  # 0.70, above PASS_THRESHOLD
+        self.assertGreaterEqual(mean, ev.PASS_THRESHOLD)
+        self.assertTrue(ev.needs_review(mean, scores))
 
-
-def test_read_score_raises_on_unreadable_shape():
-    with pytest.raises(ValueError):
-        ev.read_score(object())
-
-
-def test_read_confidence_optional():
-    assert ev.read_confidence(FakeNoul(0.7, confidence=0.9)) == 0.9
-    assert ev.read_confidence(FakeNoul(0.7)) is None
+    def test_good_pick_not_flagged(self):
+        self.assertFalse(ev.needs_review(0.80, {"reason": 0.8, "confidence": 0.8, "risk": 0.8}))
 
 
-def test_needs_review_on_low_mean():
-    # Mean below the review threshold flags the pick.
-    assert ev.needs_review(0.55, {"reason": 0.6, "confidence": 0.5, "risk": 0.55})
+class RunOne(unittest.TestCase):
+    def test_scores_mean_and_verdict_from_typed_result(self):
+        row = ev.run_one(lambda state, questions: ok_result(0.9, 0.8, 0.7),
+                         {"id": "x", "channel": "web", "grounded": True})
+        self.assertEqual(row["scores"], {"reason": 0.9, "confidence": 0.8, "risk": 0.7})
+        self.assertEqual(row["mean"], 0.8)
+        self.assertEqual(row["verdict"], "PASS")
+        self.assertFalse(row["review"])
+        self.assertEqual(row["model"], "jev-test")
+
+    def test_review_flag_on_low_reason(self):
+        row = ev.run_one(lambda state, questions: ok_result(0.3, 0.9, 0.9),
+                         {"id": "x", "channel": "web", "grounded": True})
+        self.assertTrue(row["review"])  # reason 0.3 < REASON_FLOOR
+
+    def test_refused_result_raises(self):
+        with self.assertRaises(RuntimeError):
+            ev.run_one(lambda state, questions: {"ok": False, "reasonCode": "local_only"},
+                       {"id": "x"})
+
+    def test_sends_state_and_questions(self):
+        seen = {}
+
+        def decide(state, questions):
+            seen["state"], seen["questions"] = state, questions
+            return ok_result(0.6, 0.6, 0.6)
+
+        ev.run_one(decide, {"question": "q", "pick": "p", "evidence": "e", "id": "x"})
+        self.assertEqual(json.loads(seen["state"]),
+                         {"user_question": "q", "pick": "p", "evidence": "e"})
+        self.assertEqual(set(seen["questions"]), {"reason", "confidence", "risk"})
 
 
-def test_needs_review_on_low_reason_even_if_mean_passes():
-    # A reason below the floor flags the pick even when the mean clears 0.60.
-    scores = {"reason": 0.3, "confidence": 0.9, "risk": 0.9}
-    mean = round(sum(scores.values()) / 3, 3)  # 0.70, above PASS_THRESHOLD
-    assert mean >= ev.PASS_THRESHOLD
-    assert ev.needs_review(mean, scores)
+class Summarize(unittest.TestCase):
+    @staticmethod
+    def _row(mean, grounded, review=False, latency=0.3):
+        return {"mean": mean, "grounded": grounded, "review": review, "latency_s": latency}
+
+    def test_group_means_and_discrimination(self):
+        rows = [self._row(0.72, True), self._row(0.68, True),
+                self._row(0.30, False), self._row(0.20, False, review=True)]
+        summ = ev.summarize(rows)
+        self.assertEqual(summ["n"], 4)
+        self.assertEqual(summ["mean_grounded"], 0.70)
+        self.assertEqual(summ["mean_ungrounded"], 0.25)
+        self.assertTrue(summ["discrimina"])  # 0.70 - 0.25 = 0.45 >= 0.2
+        self.assertEqual(summ["flagged_for_review"], 1)
+
+    def test_no_discrimination_when_delta_small(self):
+        summ = ev.summarize([self._row(0.60, True), self._row(0.55, False)])
+        self.assertFalse(summ["discrimina"])  # delta 0.05 < 0.2
 
 
-def test_needs_review_false_on_good_pick():
-    assert not ev.needs_review(0.80, {"reason": 0.8, "confidence": 0.8, "risk": 0.8})
+class BuildState(unittest.TestCase):
+    def test_shape(self):
+        pick = {"question": "q", "pick": "p", "evidence": "e", "id": "x"}
+        self.assertEqual(json.loads(ev.build_state(pick)),
+                         {"user_question": "q", "pick": "p", "evidence": "e"})
 
 
-def _row(mean, grounded, review=False, latency=0.3, cost=0.0001):
-    return {"mean": mean, "grounded": grounded, "review": review,
-            "latency_s": latency, "cost_usd": cost}
-
-
-def test_summarize_group_means_and_discrimination():
-    rows = [
-        _row(0.72, True), _row(0.68, True),
-        _row(0.30, False), _row(0.20, False, review=True),
-    ]
-    summ = ev.summarize(rows)
-    assert summ["n"] == 4
-    assert summ["mean_grounded"] == 0.70
-    assert summ["mean_ungrounded"] == 0.25
-    assert summ["discrimina"] is True  # 0.70 - 0.25 = 0.45 >= 0.2
-    assert summ["flagged_for_review"] == 1
-
-
-def test_summarize_no_discrimination_when_delta_small():
-    rows = [_row(0.60, True), _row(0.55, False)]
-    summ = ev.summarize(rows)
-    assert summ["discrimina"] is False  # delta 0.05 < 0.2
-
-
-def test_build_input_shape():
-    import json
-
-    pick = {"question": "q", "pick": "p", "evidence": "e", "id": "x"}
-    parsed = json.loads(ev.build_input(pick))
-    assert parsed == {"user_question": "q", "pick": "p", "evidence": "e"}
+if __name__ == "__main__":
+    unittest.main()

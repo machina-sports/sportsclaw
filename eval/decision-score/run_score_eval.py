@@ -2,21 +2,28 @@
 """Decision-score evaluation for sports picks.
 
 Scores the REASON, CONFIDENCE and RISK of each pick against the evidence the
-pick itself carried, using Gemini Decisions (`gemini-decision-1`). The three
-propositions are asked as `noul` questions in a single call, each returning a
-0-1 score (higher is better). A pick passes when the mean of the three is at
-least ``PASS_THRESHOLD``.
+pick itself carried. The three propositions are asked as `noul` questions in a
+single decision call, each returning a 0-1 score (higher is better). A pick
+passes when the mean of the three is at least ``PASS_THRESHOLD``.
+
+Decisions go through the relay's typed decision boundary (``POST /api/decide``),
+never a raw model call: the relay owns the provider, model, credential, cloud
+consent (``SPORTSCLAW_DECISION_DATA_POLICY``) and deadline. This harness holds
+no model key — only the relay's URL and the relay API token.
 
 Input:  picks.json  (an array of pick objects; see picks.sample.json)
-Output: results.json + results.md  (per-pick table, pass/fail, latency, cost)
+Output: results.json + results.md  (per-pick table, pass/fail, latency)
 
 Usage:
-    export GEMINI_API_KEY=...          # or GOOGLE_API_KEY (your AI Studio key)
+    export SPORTSCLAW_DECISION_URL=https://<relay-host>   # relay exposing /api/decide
+    export SPORTSCLAW_DECISION_TOKEN=...                   # relay API token (X-Auth-Token)
     python run_score_eval.py           # run the whole dataset
     python run_score_eval.py --dry-run # validate the dataset and print prompts
     python run_score_eval.py --limit 5 # run only the first 5 (quick check)
 
-Requires: pip install google-genai
+The relay must have cloud egress opted in (``SPORTSCLAW_DECISION_DATA_POLICY=
+cloud_allowed``); otherwise every call comes back refused as ``local_only``.
+Standard library only — no third-party dependency.
 """
 
 import argparse
@@ -25,17 +32,18 @@ import os
 import statistics
 import sys
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PICKS_PATH = HERE / "picks.json"
-MODEL = "gemini-decision-1"
 
-# Reference AI Studio price for the family; adjust to the real account price.
-# Cost is computed from the real input-token count when available, with a flat
-# per-call fallback otherwise.
-USD_PER_1K_INPUT_TOKENS = 0.0001  # conservative; replace with the real price
-FALLBACK_USD_PER_CALL = 0.0001
+# Typed decision boundary. The model is server-fixed; the caller sends only
+# `state` and `questions`.
+DECISION_PATH = "/api/decide"
+AUTH_HEADER = "X-Auth-Token"
+HTTP_TIMEOUT_S = 15
 
 # ── Score question design ─────────────────────────────────────────────────────
 # Three yes/no propositions asked as `noul` questions, each returning a 0-1
@@ -91,8 +99,8 @@ REVIEW_THRESHOLD = 0.60
 REASON_FLOOR = 0.40  # below this the pick is flagged regardless of the mean
 
 
-def build_input(pick: dict) -> str:
-    """Serialize the pick+evidence pair sent as the single call input."""
+def build_state(pick: dict) -> str:
+    """Serialize the pick+evidence pair sent as the single decision state."""
     return json.dumps(
         {
             "user_question": pick.get("question", ""),
@@ -106,34 +114,33 @@ def build_input(pick: dict) -> str:
 def read_score(ans) -> float:
     """Extract the 0-1 score from a `noul` answer, defensively.
 
-    The real shape is NoulAnswer(confidence=.., noul=.., type='noul'): `noul` is
-    the probability the proposition is true (the SCORE); `confidence` is the
-    model's self-confidence in its answer (read separately by read_confidence).
+    A /api/decide answer is a dict ``{"type": "noul", "noul": <0-1>}``; `noul`
+    is the probability the proposition is true (the SCORE). Objects and other
+    shapes are still accepted so a fake answer in a test reads the same way.
     """
+    if isinstance(ans, dict):
+        for k in ("noul", "probability", "score", "value"):
+            v = ans.get(k)
+            if isinstance(v, (int, float)):
+                return float(v)
+        probs = ans.get("probabilities")
+        if isinstance(probs, dict) and probs:
+            for k in ("true", "yes", "True", "1"):
+                if k in probs:
+                    return float(probs[k])
+            return float(max(probs.values()))
+        raise ValueError(f"Could not read the score from the answer: {ans!r}")
     for attr in ("noul", "probability", "score", "value", "likelihood"):
         v = getattr(ans, attr, None)
         if isinstance(v, (int, float)):
             return float(v)
     probs = getattr(ans, "probabilities", None)
-    if isinstance(probs, dict):
+    if isinstance(probs, dict) and probs:
         for k in ("true", "yes", "True", "1"):
             if k in probs:
                 return float(probs[k])
-        # otherwise, take the largest
-        if probs:
-            return float(max(probs.values()))
-    # last resort: a raw dict
-    if isinstance(ans, dict):
-        for k in ("probability", "score", "value"):
-            if k in ans:
-                return float(ans[k])
+        return float(max(probs.values()))
     raise ValueError(f"Could not read the score from the answer: {ans!r}")
-
-
-def read_confidence(ans):
-    """The model's self-confidence in its own answer (0-1), if exposed."""
-    v = getattr(ans, "confidence", None)
-    return float(v) if isinstance(v, (int, float)) else None
 
 
 def needs_review(mean: float, scores: dict) -> bool:
@@ -142,30 +149,46 @@ def needs_review(mean: float, scores: dict) -> bool:
     return mean < REVIEW_THRESHOLD or scores.get("reason", 1.0) < REASON_FLOOR
 
 
-def make_client():
-    key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
-    if not key:
-        sys.exit("ERROR: set GEMINI_API_KEY (or GOOGLE_API_KEY) to your AI Studio key.")
-    from google import genai  # late import so --dry-run runs without the lib
+def make_decider():
+    """Return ``decide(state, questions) -> typed result`` over /api/decide.
 
-    return genai.Client(api_key=key, http_options={"api_version": "v1beta"})
+    Reads the relay URL and API token from the environment; the relay owns the
+    provider, model, credential and cloud consent. Raises for a missing config
+    or a transport/HTTP failure so the caller can log and skip that pick.
+    """
+    base = (os.environ.get("SPORTSCLAW_DECISION_URL") or "").rstrip("/")
+    token = os.environ.get("SPORTSCLAW_DECISION_TOKEN") or ""
+    if not base:
+        sys.exit("ERROR: set SPORTSCLAW_DECISION_URL to the relay exposing /api/decide.")
+    if not token:
+        sys.exit("ERROR: set SPORTSCLAW_DECISION_TOKEN to the relay API token.")
+    url = base + DECISION_PATH
+
+    def decide(state, questions) -> dict:
+        body = json.dumps({"state": state, "questions": questions}).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=body,
+            method="POST",
+            headers={"Content-Type": "application/json", AUTH_HEADER: token},
+        )
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    return decide
 
 
-def run_one(client, pick: dict) -> dict:
+def run_one(decide, pick: dict) -> dict:
     t0 = time.perf_counter()
-    r = client.decisions.create(
-        model=MODEL,
-        input=[{"type": "text", "text": build_input(pick)}],
-        questions=SCORE_QUESTIONS,
-    )
+    result = decide(build_state(pick), SCORE_QUESTIONS)
     dt = time.perf_counter() - t0
 
-    scores = {q: round(read_score(r.answers[q]), 3) for q in SCORE_QUESTIONS}
-    confs = {q: read_confidence(r.answers[q]) for q in SCORE_QUESTIONS}
-    confs_vals = [c for c in confs.values() if c is not None]
+    if not isinstance(result, dict) or not result.get("ok"):
+        code = result.get("reasonCode") if isinstance(result, dict) else "malformed_response"
+        raise RuntimeError(f"decision refused: {code}")
+    answers = result.get("answers") or {}
+    scores = {q: round(read_score(answers[q]), 3) for q in SCORE_QUESTIONS}
     mean = round(statistics.mean(scores.values()), 3)
-    in_tok = getattr(getattr(r, "usage", None), "total_input_tokens", None)
-    cost = (in_tok / 1000 * USD_PER_1K_INPUT_TOKENS) if in_tok else FALLBACK_USD_PER_CALL
 
     return {
         "id": pick.get("id"),
@@ -173,12 +196,10 @@ def run_one(client, pick: dict) -> dict:
         "grounded": pick.get("grounded"),
         "scores": scores,
         "mean": mean,
-        "model_confidence": round(statistics.mean(confs_vals), 3) if confs_vals else None,
         "verdict": "PASS" if mean >= PASS_THRESHOLD else "FAIL",
         "review": needs_review(mean, scores),
+        "model": result.get("model"),
         "latency_s": round(dt, 3),
-        "input_tokens": in_tok,
-        "cost_usd": round(cost, 6),
         "note": pick.get("note", ""),
     }
 
@@ -195,7 +216,6 @@ def summarize(rows: list[dict]) -> dict:
         "mean_ungrounded": grp(False),
         "flagged_for_review": sum(1 for r in rows if r.get("review")),
         "p50_latency_s": round(statistics.median(lat), 3) if lat else None,
-        "total_cost_usd": round(sum(r["cost_usd"] for r in rows), 5),
         "discrimina": (
             grp(True) is not None
             and grp(False) is not None
@@ -214,8 +234,7 @@ def to_markdown(rows: list[dict], summ: dict) -> str:
         f"- Discriminates grounded vs ungrounded (Δ≥0.2): "
         f"**{'YES ✅' if summ['discrimina'] else 'NO ⚠️'}**",
         f"- Flagged for review: **{summ['flagged_for_review']}**",
-        f"- p50 latency: **{summ['p50_latency_s']}s** · total cost: "
-        f"**US${summ['total_cost_usd']}**",
+        f"- p50 latency: **{summ['p50_latency_s']}s**",
         "",
         "| id | channel | grounded | reason | confidence | risk | mean | verdict | review | note |",
         "|---|---|:-:|:-:|:-:|:-:|:-:|:-:|:-:|---|",
@@ -252,17 +271,17 @@ def main():
         print("\n--- SCORE QUESTIONS (3 dimensions, noul 0-1) ---")
         for q, spec in SCORE_QUESTIONS.items():
             print(f"\n[{q}] {spec['instructions']}")
-        print("\n--- EXAMPLE INPUT (pick[0]) ---")
-        print(build_input(picks[0]))
+        print("\n--- EXAMPLE STATE (pick[0]) ---")
+        print(build_state(picks[0]))
         print("\n(dry-run: no calls made.)")
         return
 
-    client = make_client()
+    decide = make_decider()
     rows = []
     for i, p in enumerate(picks, 1):
         try:
-            row = run_one(client, p)
-        except Exception as e:  # noqa: BLE001 — keep going and log
+            row = run_one(decide, p)
+        except (RuntimeError, urllib.error.URLError, OSError, KeyError, ValueError) as e:
             print(f"  [{i}/{len(picks)}] {p.get('id')} ERROR: {e}")
             continue
         rows.append(row)
@@ -279,7 +298,7 @@ def main():
     print("\nOK -> results.json + results.md")
     print(f"grounded={summ['mean_grounded']}  ungrounded={summ['mean_ungrounded']}  "
           f"discrimina={summ['discrimina']}  review={summ['flagged_for_review']}  "
-          f"p50={summ['p50_latency_s']}s  cost=US${summ['total_cost_usd']}")
+          f"p50={summ['p50_latency_s']}s")
 
 
 if __name__ == "__main__":
