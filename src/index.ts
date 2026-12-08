@@ -1299,6 +1299,15 @@ async function cmdDoctor(_opts?: { fromChat?: boolean }): Promise<void> {
       console.log(`    Set AZURE_FOUNDRY_API_KEY or run: ${pc.cyan("sportsclaw config")}`);
       allGood = false;
     }
+  } else if (provider === "google" && isGoogleVertexMode()) {
+    const project = process.env.GOOGLE_VERTEX_PROJECT?.trim();
+    if (project) {
+      const location = process.env.GOOGLE_VERTEX_LOCATION?.trim() || "global";
+      console.log(pc.green("  ✓") + ` Google auth: Vertex AI (Application Default Credentials), project ${project}, location ${location}`);
+    } else {
+      console.log(pc.red("  ✗") + " GOOGLE_AUTH_MODE=vertex but GOOGLE_VERTEX_PROJECT is not set");
+      allGood = false;
+    }
   } else if (apiKey) {
     console.log(pc.green("  ✓") + ` ${provider} API key configured`);
   } else {
@@ -1396,10 +1405,19 @@ function missingAuthMessage(resolved: ReturnType<typeof resolveConfig>): string 
   if (resolved.provider === "openai-compatible") {
     return "provider openai-compatible needs OPENAI_COMPATIBLE_BASE_URL (e.g. http://localhost:8000/v1); OPENAI_COMPATIBLE_API_KEY is optional.";
   }
+  if (resolved.provider === "google" && isGoogleVertexMode()) {
+    return "GOOGLE_AUTH_MODE=vertex needs GOOGLE_VERTEX_PROJECT (GOOGLE_VERTEX_LOCATION defaults to global).";
+  }
   return "No credentials configured. Run `sportsclaw config` or `sportsclaw login claude` first.";
 }
 
+/** GOOGLE_AUTH_MODE=vertex: provider google runs on Vertex AI with Application Default Credentials, no API key. */
+function isGoogleVertexMode(): boolean {
+  return (process.env.GOOGLE_AUTH_MODE || "").trim() === "vertex";
+}
+
 function hasUsableAuth(resolved: ReturnType<typeof resolveConfig>): boolean {
+  if (resolved.provider === "google" && isGoogleVertexMode()) return Boolean(process.env.GOOGLE_VERTEX_PROJECT?.trim());
   if (resolved.apiKey) return true;
   // Local compatible servers (vLLM, Ollama, ...) often need no key: the base URL is the credential.
   if (resolved.provider === "openai-compatible") return Boolean(process.env.OPENAI_COMPATIBLE_BASE_URL?.trim());
@@ -1523,6 +1541,10 @@ async function cmdHealth(args: string[]): Promise<void> {
     }
     if (authMode !== "entra_id" && !apiKey) {
       errors.push(`API key for provider "${provider}" is not configured.`);
+    }
+  } else if (provider === "google" && isGoogleVertexMode()) {
+    if (!process.env.GOOGLE_VERTEX_PROJECT?.trim()) {
+      errors.push("GOOGLE_VERTEX_PROJECT is not configured (GOOGLE_AUTH_MODE=vertex).");
     }
   } else if (!apiKey) {
     errors.push(`API key for provider "${provider}" is not configured.`);
@@ -3548,7 +3570,10 @@ function printHelp(): void {
   console.log("  sportsclaw_MODEL        Model override (default: depends on provider)");
   console.log("  ANTHROPIC_API_KEY       API key for Anthropic (required when provider=anthropic)");
   console.log("  OPENAI_API_KEY          API key for OpenAI (required when provider=openai)");
-  console.log("  GOOGLE_GENERATIVE_AI_API_KEY  API key for Google Gemini (required when provider=google)");
+  console.log("  GOOGLE_GENERATIVE_AI_API_KEY  API key for Google Gemini (when provider=google, auth mode api_key)");
+  console.log("  GOOGLE_AUTH_MODE        api_key (default) | vertex (Vertex AI via Application Default Credentials)");
+  console.log("  GOOGLE_VERTEX_PROJECT   Google Cloud project (required when GOOGLE_AUTH_MODE=vertex)");
+  console.log("  GOOGLE_VERTEX_LOCATION  Vertex location (default: global)");
   console.log("  AZURE_FOUNDRY_API_KEY   API key for Azure Foundry (when provider=azure-foundry, auth mode api_key)");
   console.log("  OPENAI_COMPATIBLE_BASE_URL  Chat Completions endpoint, e.g. http://localhost:8000/v1 (provider=openai-compatible)");
   console.log("  OPENAI_COMPATIBLE_API_KEY   Optional bearer key for that endpoint");

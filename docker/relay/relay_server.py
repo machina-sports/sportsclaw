@@ -1153,8 +1153,9 @@ def _build_env(body: dict | None = None) -> dict[str, str]:
                 )
             env[env_var] = body["api_key"]
             # A caller's own key must be the one used: never route it via the
-            # shared AI Gateway credential.
+            # shared AI Gateway credential or the relay's own Vertex identity.
             env.pop("SPORTSCLAW_LLM_GATEWAY", None)
+            env.pop("GOOGLE_AUTH_MODE", None)
         if body.get("images") and body.get("history") is None:
             env["SPORTSCLAW_INBOUND_IMAGES"] = json.dumps(body["images"])
 
