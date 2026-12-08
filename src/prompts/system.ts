@@ -110,6 +110,13 @@ export interface SystemPromptContext {
 
   /** Compact summary of the last few user turns (for follow-up coherence). */
   recentContext?: string;
+
+  /**
+   * Deterministic number grounding mode (sportsclawConfig.groundingCheck). When
+   * "withhold", the Current Turn section adds the grounded-figures rule; "off",
+   * "flag" and unset produce the identical prompt.
+   */
+  groundingCheck?: "off" | "flag" | "withhold";
 }
 
 // ---------------------------------------------------------------------------
@@ -483,6 +490,20 @@ function skillGuidesSection(guides: SkillGuide[], toolSpecs: ToolSpec[]): string
   return lines.join("\n");
 }
 
+/**
+ * Injected only when groundingCheck is "withhold"; "off", "flag" and the
+ * default produce the identical prompt. Asks for the actual source and the
+ * read timestamp observed in the evidence, never a substituted clock, and
+ * forbids estimating a figure that has no source.
+ */
+const GROUNDED_FIGURES_DIRECTIVE = [
+  "## Grounded figures",
+  "- Cite each figure's actual source and the read timestamp observed in the evidence. If the evidence has no read time, say the read time is unavailable; never substitute the current clock or a provider event/update time.",
+  "- On comparisons, keep the earlier sourced figure with its original timestamp and say which figure is historical and which is fresh.",
+  "- If a figure has no source, do not state or estimate it; say it is unavailable.",
+  "- Keep it concise: no per-number footer.",
+].join("\n");
+
 function currentTurnSection(ctx: SystemPromptContext): string {
   const lines: string[] = ["## Current Turn"];
 
@@ -509,6 +530,10 @@ function currentTurnSection(ctx: SystemPromptContext): string {
   lines.push("", "User request:", `> ${echoed.replace(/\n/g, "\n> ")}`);
 
   // Append the response-shape template last so it's the freshest signal.
+  if (ctx.groundingCheck === "withhold") {
+    lines.push("", GROUNDED_FIGURES_DIRECTIVE);
+  }
+
   if (ctx.queryIntent) {
     const tpl = buildTemplatePrompt(ctx.queryIntent);
     if (tpl) {
