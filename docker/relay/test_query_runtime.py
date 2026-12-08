@@ -217,5 +217,75 @@ class NoResultTimeoutTest(QueryRuntimeTestCase):
             "timed-out child must be killed and reaped")
 
 
+class UntilResultTest(QueryRuntimeTestCase):
+    """until_result: the caller gets the result line while the child keeps working; the child is reaped later."""
+
+    async def test_returns_on_result_and_reaps_the_child_later(self):
+        script = (
+            'import os, sys, time\n'
+            f'open({str(self.pid_path)!r}, "w").write(str(os.getpid()))\n'
+            'print(\'{"type":"start"}\', flush=True)\n'
+            'print(\'{"type":"result","text":"ok"}\', flush=True)\n'
+            'time.sleep(60)\n'
+        )
+        old = query_runtime.LINGER_SECONDS
+        query_runtime.LINGER_SECONDS = 1
+        self.addCleanup(setattr, query_runtime, "LINGER_SECONDS", old)
+        started = time.monotonic()
+        stdout, _stderr, returncode = await query_runtime.buffered(
+            [sys.executable, "-c", script], self.env, CALL_TIMEOUT, until_result=True)
+        self.assertLess(time.monotonic() - started, 3)
+        self.assertEqual(returncode, 0)
+        self.assertEqual(json.loads(stdout.splitlines()[-1]), {"type": "result", "text": "ok"})
+        pid = int(self.pid_path.read_text())
+        os.kill(pid, 0)  # still running after the caller has its answer
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            await asyncio.sleep(0.1)
+        else:
+            self.fail("the lingering child was not reaped after LINGER_SECONDS")
+        deadline = time.monotonic() + 2
+        while query_runtime._lingering and time.monotonic() < deadline:
+            await asyncio.sleep(0.05)
+        self.assertFalse(query_runtime._lingering, "the reaped child still holds a linger slot")
+
+    async def test_at_the_cap_the_caller_waits_for_the_child_to_exit(self):
+        script = (
+            'import time\n'
+            'print(\'{"type":"result","text":"ok"}\', flush=True)\n'
+            'time.sleep(1)\n'
+        )
+        old = query_runtime.MAX_LINGERING
+        query_runtime.MAX_LINGERING = 0
+        self.addCleanup(setattr, query_runtime, "MAX_LINGERING", old)
+        started = time.monotonic()
+        stdout, _stderr, returncode = await query_runtime.buffered(
+            [sys.executable, "-c", script], self.env, CALL_TIMEOUT, until_result=True)
+        self.assertGreaterEqual(time.monotonic() - started, 1)
+        self.assertEqual(returncode, 0)
+        self.assertEqual(json.loads(stdout.splitlines()[-1]), {"type": "result", "text": "ok"})
+        self.assertFalse(query_runtime._lingering)
+
+    async def test_at_the_cap_a_timeout_keeps_the_answer_and_reaps_the_child(self):
+        script = (
+            'import os, time\n'
+            f'open({str(self.pid_path)!r}, "w").write(str(os.getpid()))\n'
+            'print(\'{"type":"result","text":"ok"}\', flush=True)\n'
+            'time.sleep(60)\n'
+        )
+        old = query_runtime.MAX_LINGERING
+        query_runtime.MAX_LINGERING = 0
+        self.addCleanup(setattr, query_runtime, "MAX_LINGERING", old)
+        stdout, _stderr, returncode = await query_runtime.buffered(
+            [sys.executable, "-c", script], self.env, 1.0, until_result=True)
+        self.assertEqual(returncode, 0)
+        self.assertEqual(json.loads(stdout.splitlines()[-1]), {"type": "result", "text": "ok"})
+        self.assertTrue(await wait_gone(int(self.pid_path.read_text())), "the child must be killed and reaped")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -199,7 +199,7 @@ import {
   slipDecisionsEnabled,
   type SlipDecisionResult,
 } from "./slip-decision.js";
-import { buildSystemPrompt as composeSystemPrompt, type SystemPromptContext } from "./prompts/system.js";
+import { buildSystemPrompt as composeSystemPrompt, memorySection, type SystemPromptContext } from "./prompts/system.js";
 import { randomUUID } from "node:crypto";
 import { createMediaTools, MEDIA_TOOL_NAMES } from "./media/tools.js";
 import { MediaPrep } from "./media/prep.js";
@@ -510,6 +510,20 @@ export function wrapUpStep(
         : "You have one tool step left after this one. Make only the calls you still need, then answer in the requested format."),
     ...(last ? { toolChoice: "none" as const } : {}),
   };
+}
+
+/** Memory write tools. The answer loop never offers them: a separate call writes memory after the answer. */
+export const MEMORY_WRITE_TOOLS: ReadonlySet<string> = new Set([
+  "update_context", "update_fan_profile", "update_soul", "reflect", "evolve_strategy",
+]);
+
+const MEMORY_WRITE_PROMPT =
+  "[MEMORY UPDATE] The answer above was delivered to the user. Update persistent memory now, following the Memory rules: " +
+  "call the memory tools whose condition holds for this exchange. Write no reply text.";
+
+/** The answer loop's tool list: everything it would offer, minus the memory write tools. */
+export function answerLoopTools(activeTools: ReadonlyArray<string> | undefined, allTools: ReadonlyArray<string>): string[] {
+  return (activeTools ?? allTools).filter((name) => !MEMORY_WRITE_TOOLS.has(name));
 }
 
 function routedSkillsOf(routing: {
@@ -1211,6 +1225,10 @@ export class sportsclawEngine {
   private _engineReply?: boolean;
   /** Index into this.messages where the current run's model messages begin. */
   private _turnMessagesStart?: number | null;
+  /** The memory write the last turn started after its answer; the next turn waits for it. */
+  private _deferredMemory: Promise<void> | null = null;
+  /** The memory write the current turn prepared; runExclusive starts it with the final history. */
+  private _memoryWrite: ((messages: Message[]) => Promise<unknown>) | null = null;
   /** IANA zone for this run (RunOptions.timeZone, else the configured one). */
   private _runTimeZone?: string;
   /** RunOptions.context for this run, validated. */
@@ -1462,6 +1480,7 @@ export class sportsclawEngine {
     activeToolNames?: ReadonlyArray<string>;
     /** Media story tools offered this turn. */
     mediaToolNames?: ReadonlyArray<string>;
+    memoryWritesAfterAnswer?: boolean;
   }): string {
     const { installed, available } = getInstalledVsAvailable();
     const discordCfg = loadConfig().chatIntegrations?.discord;
@@ -1489,6 +1508,7 @@ export class sportsclawEngine {
       discordConfigured: Boolean(discordCfg?.botToken),
       discordPrefix: discordCfg?.prefix || "!sportsclaw",
       hasMemory: args.hasMemory,
+      ...(args.memoryWritesAfterAnswer ? { memoryWritesAfterAnswer: true } : {}),
       agents: args.agents,
       diskSkillGuides: this.skillGuides,
       ...(args.mediaToolNames?.length ? { mediaToolNames: args.mediaToolNames } : {}),
@@ -5230,6 +5250,28 @@ export class sportsclawEngine {
    * retry replaces the first attempt in the conversation.
    */
   private async runExclusive(userPrompt: string, options?: RunOptions): Promise<string> {
+    // Two turns never write memory at the same time.
+    if (this._deferredMemory) await this._deferredMemory;
+    const answer = await this.runExclusiveAnswer(userPrompt, options);
+    const write = this._memoryWrite;
+    this._memoryWrite = null;
+    if (write && !options?.abortSignal?.aborted) {
+      // After the answer: the caller has it, and memory never sees an answer the turn discarded.
+      const messages = [...this.messages];
+      this._deferredMemory = (async () => {
+        try {
+          await write(messages);
+        } catch (error) {
+          console.error(`[sportsclaw] memory write after the answer failed: ${error instanceof Error ? error.message : String(error)}`);
+        } finally {
+          this._deferredMemory = null;
+        }
+      })();
+    }
+    return answer;
+  }
+
+  private async runExclusiveAnswer(userPrompt: string, options?: RunOptions): Promise<string> {
     options = await this.withReplyLanguage(userPrompt, options);
     if (webSearchMode() !== "escalate" || (options?.delegationDepth ?? 0) > 0) {
       return this.runExclusiveOnce(userPrompt, options);
@@ -5274,7 +5316,17 @@ export class sportsclawEngine {
     });
   }
 
+  /** Waits, at most `timeoutMs`, for the memory write started after the last answer. A one-shot process calls it before exiting. */
+  async settleDeferredMemory(timeoutMs = 60_000): Promise<void> {
+    if (!this._deferredMemory) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([this._deferredMemory, new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs); })]);
+    clearTimeout(timer);
+  }
+
   private async runExclusiveOnce(userPrompt: string, options?: RunOptions): Promise<string> {
+    // A retried attempt (web escalation) prepares its own memory write, or none.
+    this._memoryWrite = null;
     this._runToolResults = [];
     // Before anything can throw: a run that fails early must not leave its media steps on the last run's trace.
     this._lastRunTrace = null;
@@ -6451,6 +6503,9 @@ export class sportsclawEngine {
 
     // Executors per `executable` above; `tools` and config are untouched for later turns.
     const callTools: ToolSet = withExecutors(tools);
+    // Memory is written after the answer is out (below), so the answer loop never waits on it.
+    const memoryAfterAnswer = !!memory && Object.keys(tools).some((name) => MEMORY_WRITE_TOOLS.has(name));
+    const loopTools = memoryAfterAnswer ? answerLoopTools(activeTools, Object.keys(tools)) : activeTools;
     const poolOffered = (routedTools ?? []).some((name) => publicPool.includes(name));
     const toolChoice = noTools && !artifactOffered && !poolOffered ? ("none" as const) : undefined;
 
@@ -6538,14 +6593,15 @@ export class sportsclawEngine {
           agents: activeAgents.length > 0 ? activeAgents : undefined,
           strategyContent,
           callerSystemPrompt: options?.systemPrompt,
-          ...(activeTools ? { activeToolNames: activeTools } : {}),
+          ...(loopTools ? { activeToolNames: loopTools } : {}),
+          memoryWritesAfterAnswer: memoryAfterAnswer,
           mediaToolNames: this._runMediaTools
             ? (activeTools ?? Object.keys(tools)).filter((name) => (MEDIA_TOOL_NAMES as readonly string[]).includes(name))
             : [],
         }) + slipSection + artifactSection + marketSection),
         messages: withBrief(messagesOverride ?? this.messages),
         tools: callTools,
-        ...(activeTools ? { activeTools } : {}),
+        ...(loopTools ? { activeTools: loopTools } : {}),
         ...(toolChoice ? { toolChoice } : {}),
         abortSignal: options?.abortSignal,
         stopWhen: stepCountIs(this.config.maxTurns),
@@ -6673,7 +6729,7 @@ export class sportsclawEngine {
     }
 
     {
-      const offered = activeTools ?? Object.keys(tools);
+      const offered = loopTools ?? Object.keys(tools);
       this._lastRunTrace = {
         servedModelId: result.response?.modelId,
         mainSystemPromptSha256,
@@ -6700,6 +6756,25 @@ export class sportsclawEngine {
     this._turnMessagesStart = turnMessagesStart;
     for (const msg of result.response.messages) {
       this.messages.push(msg as Message);
+    }
+
+    if (memoryAfterAnswer) {
+      // Started by runExclusive once the final answer is in the history (after the fact-check, slip clean-up and any retry).
+      const memoryTools = Object.keys(callTools).filter((name) => MEMORY_WRITE_TOOLS.has(name));
+      this._memoryWrite = async (messages) => {
+        const res = await generate({ purpose: "memory_write" }, {
+          model: this.mainModel,
+          ...this.samplingOptions(),
+          system: memorySection(this.config.skipFanProfile),
+          messages: [...messages, { role: "user", content: MEMORY_WRITE_PROMPT }],
+          tools: callTools,
+          activeTools: memoryTools,
+          stopWhen: stepCountIs(3),
+          maxOutputTokens: budgets.main,
+        });
+        // After the result line, so this call is not in its passTokens; the daily ledger still counts it.
+        recordTokens(usageOf(res).totalTokens);
+      };
     }
 
     if (this.config.verbose) {

@@ -2967,6 +2967,8 @@ async function cmdQuery(args: string[]): Promise<void> {
       }
       await emitManifest();
       emitNdjson(oneShotResultEvent(formatted.text, slipResult, artifactResult, marketResult));
+      // The relay answers on the result line; the memory write started after the answer finishes here.
+      await engine.settleDeferredMemory();
       await exitAfterStdoutDrain(0);
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : String(error);

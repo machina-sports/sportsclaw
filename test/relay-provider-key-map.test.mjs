@@ -74,4 +74,13 @@ describe("relay provider key map", () => {
       "an unknown provider should surface an explicit error"
     );
   });
+  it("turns the shared AI Gateway off when the caller brings their own key", () => {
+    const fn = relayServer.match(/def _build_env[\s\S]*?\n    return env\n/);
+    assert.ok(fn, "_build_env not found");
+    assert.match(
+      fn[0],
+      /env\[env_var\] = body\["api_key"\][\s\S]*?env\.pop\("SPORTSCLAW_LLM_GATEWAY", None\)/,
+      "a per-request api_key must not be bypassed by the gateway credential"
+    );
+  });
 });

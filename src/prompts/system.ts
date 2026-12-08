@@ -75,6 +75,8 @@ export interface SystemPromptContext {
 
   /** Memory + agents. */
   hasMemory: boolean;
+  /** Memory is written by a separate call after the answer is delivered; the answer loop has no memory tools. */
+  memoryWritesAfterAnswer?: boolean;
   agents?: AgentDef[];
 
   /** Media story tools offered this turn (sportsclawConfig.media); the section appears only when non-empty. */
@@ -137,7 +139,7 @@ export function buildSystemPrompt(ctx: SystemPromptContext): string {
 
   // ---- Memory directives (static-ish — only varies by hasMemory + skipFanProfile) ----
   if (ctx.hasMemory) {
-    sections.push(memorySection(ctx.skipFanProfile));
+    sections.push(memorySection(ctx.skipFanProfile, ctx.memoryWritesAfterAnswer));
   }
 
   // ---- Security floor (always present) ----
@@ -238,7 +240,7 @@ const SCORE_ANSWER_SECTION = [
   "- Keep live, finished and upcoming games apart, and never fill a missing score with an invented one.",
 ].join("\n");
 
-function memorySection(skipFanProfile: boolean): string {
+export function memorySection(skipFanProfile: boolean, writesAfterAnswer = false): string {
   const lines = [
     "## Memory",
     "",
@@ -249,9 +251,15 @@ function memorySection(skipFanProfile: boolean): string {
     "- Prioritize entities the user has shown interest in.",
     "- On vague queries that don't name a sport/team/league, proactively fetch data for high-interest entities in parallel.",
     "",
+  ];
+  if (writesAfterAnswer) {
+    lines.push("Memory is saved automatically after your answer is delivered. Do not try to save it in this turn.");
+    return lines.join("\n");
+  }
+  lines.push(
     "Update it via these tools (silently — never mention these calls in your response):",
     "- `update_context` when the user changes topic or you need to save state (active game, current focus).",
-  ];
+  );
 
   if (!skipFanProfile) {
     lines.push(

@@ -28,7 +28,9 @@
 
 import { anthropic, createAnthropic } from "@ai-sdk/anthropic";
 import { openai, createOpenAI } from "@ai-sdk/openai";
-import { google } from "@ai-sdk/google";
+import { google, createGoogleGenerativeAI } from "@ai-sdk/google";
+import { resolveGoogleFallbackSettings, withGoogleFallback } from "./google-fallback.js";
+import { isGatewayRoutable, resolveGatewayModel, resolveGatewaySettings } from "./llm-gateway.js";
 
 import {
   createAnthropicOAuthProvider,
@@ -483,6 +485,16 @@ export function resolveModel(
         throw new Error(`Native endpoint mode does not support provider "${provider}".`);
     }
   }
+  // Opt-in Vercel AI Gateway transport (SPORTSCLAW_LLM_GATEWAY=vercel). Claude
+  // Code OAuth and a self-hosted OPENAI_BASE_URL keep their direct paths.
+  if (
+    isGatewayRoutable(provider) &&
+    auth?.anthropic?.kind !== "oauth_claude_code" &&
+    !(provider === "openai" && process.env.OPENAI_BASE_URL)
+  ) {
+    const gateway = resolveGatewaySettings();
+    if (gateway) return resolveGatewayModel(provider, modelId, gateway);
+  }
   switch (provider) {
     case "anthropic":
       if (auth?.anthropic?.kind === "oauth_claude_code") {
@@ -517,8 +529,12 @@ export function resolveModel(
       }
       return openai(modelId);
     }
-    case "google":
-      return google(modelId);
+    case "google": {
+      // Overload fallback is opt-in via env (see google-fallback.ts).
+      const fallback = resolveGoogleFallbackSettings();
+      if (!fallback) return google(modelId);
+      return createGoogleGenerativeAI({ fetch: withGoogleFallback(fallback) })(modelId);
+    }
     case "azure-foundry":
       return resolveAzureFoundryModel(modelId);
     case "openai-compatible": {

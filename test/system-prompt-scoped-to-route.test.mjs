@@ -122,7 +122,7 @@ describe("ordinary conversation corrections", () => {
 describe("the tool list names only offered tools", () => {
   it("the engine passes the offered tools to both prompt builders (source check)", () => {
     const source = readFileSync(new URL("../dist/engine.js", import.meta.url), "utf8");
-    assert.match(source, /activeTools \? \{ activeToolNames: activeTools \}/);
+    assert.match(source, /loopTools \? \{ activeToolNames: loopTools \}/);
     assert.match(source, /agentActiveTools !== undefined \? \{ activeToolNames: agentActiveTools \}/);
     assert.match(source, /spec\.name\.startsWith\("mcp__"\) \|\| offered\.has\(spec\.name\)/);
   });

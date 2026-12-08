@@ -685,7 +685,7 @@ async def query_sync(request: web.Request) -> web.Response:
     log(f"sync: request prompt_chars={len(prompt)} caller_history={'history' in body}")
 
     try:
-        stdout_bytes, stderr_bytes, returncode = await buffered(cmd, env, timeout, stdin)
+        stdout_bytes, stderr_bytes, returncode = await buffered(cmd, env, timeout, stdin, until_result=True)
         elapsed_ms = int((time.monotonic() - started_at) * 1000)
 
         stdout_text = stdout_bytes.decode() if stdout_bytes else ""
@@ -1152,6 +1152,9 @@ def _build_env(body: dict | None = None) -> dict[str, str]:
                     content_type="application/json",
                 )
             env[env_var] = body["api_key"]
+            # A caller's own key must be the one used: never route it via the
+            # shared AI Gateway credential.
+            env.pop("SPORTSCLAW_LLM_GATEWAY", None)
         if body.get("images") and body.get("history") is None:
             env["SPORTSCLAW_INBOUND_IMAGES"] = json.dumps(body["images"])
 
