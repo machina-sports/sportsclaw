@@ -111,6 +111,7 @@ import {
   DEFAULT_SKILLS,
 } from "./schema.js";
 import type { ToolProgressEvent, McpServerConfig, RunOptions } from "./types.js";
+import { DEFAULT_CONFIG } from "./types.js";
 import { validateCallerHistory, validateSessionId } from "./caller-history.js";
 import { parseSlipTurnInput, type SlipTurnResult } from "./slip-output.js";
 import { parseArtifactTurnInput, type ArtifactTurnResult } from "./artifact-output.js";
@@ -2467,6 +2468,26 @@ export function takeOneShotUserId(args: string[]): string | undefined {
   return userId;
 }
 
+/**
+ * Per-run limits for one-shot queries: --no-tools offers the model no tools at
+ * all (it answers from the prompt alone); --max-turns <n> lowers the step
+ * limit, never above the engine default. Removes them from `args`.
+ */
+export function takeRunLimits(args: string[]): { noTools: boolean; maxTurns?: number } {
+  const noTools = args.includes("--no-tools");
+  while (args.includes("--no-tools")) args.splice(args.indexOf("--no-tools"), 1);
+  const turnsIdx = args.indexOf("--max-turns");
+  if (turnsIdx < 0) return { noTools };
+  const raw = args[turnsIdx + 1];
+  const limit = DEFAULT_CONFIG.maxTurns;
+  if (raw === undefined || !/^[0-9]+$/.test(raw) || Number(raw) < 1 || Number(raw) > limit) {
+    throw new Error(`--max-turns must be an integer between 1 and ${limit}`);
+  }
+  args.splice(turnsIdx, 2);
+  if (args.includes("--max-turns")) throw new Error("--max-turns may be given only once");
+  return { noTools, maxTurns: Number(raw) };
+}
+
 /** Parse --session-id <id>: an opaque caller session, independent of --user. */
 export function takeOneShotSessionId(args: string[]): string | undefined {
   const idx = args.indexOf("--session-id");
@@ -2792,10 +2813,13 @@ async function cmdQuery(args: string[]): Promise<void> {
     args.splice(systemPromptIdx, 2);
   }
 
-  // Sampling pins (--temperature, --seed); invalid values fail before any call.
+  // Sampling pins (--temperature, --seed) and run limits (--no-tools,
+  // --max-turns); invalid values fail before any call.
   let sampling;
+  let runLimits: ReturnType<typeof takeRunLimits>;
   try {
     sampling = takeSamplingArgs(args);
+    runLimits = takeRunLimits(args);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (forceJson || forcePipe || !process.stdout.isTTY) {
@@ -2862,6 +2886,9 @@ async function cmdQuery(args: string[]): Promise<void> {
       allowTrading: true,
       yoloMode,
       sampling,
+      // An empty allowlist removes every tool: built-in, sport, MCP and web.
+      ...(runLimits.noTools ? { toolAllowlist: [] } : {}),
+      ...(runLimits.maxTurns ? { maxTurns: runLimits.maxTurns } : {}),
     });
   } catch (err) {
     // Model/provider misconfiguration (e.g. openai-compatible without a model).
@@ -3537,6 +3564,8 @@ function printHelp(): void {
   console.log("  --agent <id>     Select exactly one active native agent");
   console.log("  --temperature <n> Pin sampling temperature (0-2) for every model call");
   console.log("  --seed <n>       Pin the sampling seed where the provider supports one");
+  console.log("  --no-tools       Offer the model no tools; it answers from the prompt alone");
+  console.log(`  --max-turns <n>  Cap the run at n model steps (1-${DEFAULT_CONFIG.maxTurns})`);
   console.log("  --help, -h       Show this help message");
   console.log("");
   console.log("Configuration:");

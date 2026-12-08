@@ -272,6 +272,44 @@ class HostedHistoryRelayTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(stdin)
                 self.assertIsNone(stdin_mode)
 
+    async def test_tools_none_and_max_turns_reach_the_cli_on_both_routes(self):
+        bin_entry = [relay_server.SPORTSCLAW_BIN, relay_server.SPORTSCLAW_ENTRY]
+        cases = [
+            ({"prompt": "Route this", "tools": "none"}, ["--pipe", "Route this", "--no-tools"]),
+            ({"prompt": "Route this", "max_turns": 3}, ["--pipe", "Route this", "--max-turns", "3"]),
+            ({"prompt": "Route this", "tools": "none", "max_turns": 1, "user_id": "u1"},
+             ["--pipe", "Route this", "--user", "u1", "--no-tools", "--max-turns", "1"]),
+            ({"prompt": "Route this", "max_turns": relay_server.MAX_QUERY_TURNS},
+             ["--pipe", "Route this", "--max-turns", str(relay_server.MAX_QUERY_TURNS)]),
+        ]
+        for request, expected in cases:
+            with self.subTest(request=request):
+                status, body = await self._sync(request)
+                self.assertEqual(status, 200, body)
+                self.assertEqual(self._last_query()[0], bin_entry + expected)
+                response = await self.client.post("/api/query", json=request, headers=AUTH)
+                self.assertEqual(response.status, 200)
+                await response.read()
+                self.assertEqual(self._last_query()[0], bin_entry + expected)
+
+    async def test_tools_none_refuses_contracts_that_need_output_tools(self):
+        for key in ("slip", "artifact", "market"):
+            with self.subTest(key):
+                status, body = await self._sync({"prompt": FOLLOW_UP, "history_mode": "caller", "history": PRIOR,
+                                                 "tools": "none", key: {}})
+                self.assertEqual(status, 400)
+                self.assertIn("cannot be combined", body["error"])
+        self.assertEqual(self.launches, [])
+
+    async def test_tools_none_with_caller_history_keeps_history_on_stdin(self):
+        status, body = await self._sync({"prompt": FOLLOW_UP, "history_mode": "caller", "history": PRIOR,
+                                         "tools": "none"})
+        self.assertEqual(status, 200, body)
+        cmd, env, stdin, _ = self._last_query()
+        self.assertIn("--no-tools", cmd)
+        self.assertIn("--history-stdin", cmd)
+        self.assertEqual(json.loads(stdin)["history"], PRIOR)
+
     async def test_legacy_stream_still_streams_with_auth(self):
         response = await self.client.post("/api/query", headers=AUTH, json={"prompt": "Lakers score", "user_id": "u2"})
         self.assertEqual(response.status, 200)
@@ -341,6 +379,21 @@ class HostedHistoryRelayTest(unittest.IsolatedAsyncioTestCase):
             "zero timeout": {"prompt": FOLLOW_UP, "timeout": 0},
             "boolean timeout": {"prompt": FOLLOW_UP, "timeout": True},
             "string timeout": {"prompt": FOLLOW_UP, "timeout": "60"},
+            "tools all": {"prompt": FOLLOW_UP, "tools": "all"},
+            "tools list": {"prompt": FOLLOW_UP, "tools": []},
+            "null tools": {"prompt": FOLLOW_UP, "tools": None},
+            "no tools with a slip": {"prompt": FOLLOW_UP, "history_mode": "caller", "history": PRIOR,
+                                     "tools": "none", "slip": {}},
+            "no tools with an artifact": {"prompt": FOLLOW_UP, "history_mode": "caller", "history": PRIOR,
+                                          "tools": "none", "artifact": {}},
+            "no tools with a market": {"prompt": FOLLOW_UP, "history_mode": "caller", "history": PRIOR,
+                                       "tools": "none", "market": {}},
+            "zero max_turns": {"prompt": FOLLOW_UP, "max_turns": 0},
+            "max_turns above the cap": {"prompt": FOLLOW_UP, "max_turns": relay_server.MAX_QUERY_TURNS + 1},
+            "boolean max_turns": {"prompt": FOLLOW_UP, "max_turns": True},
+            "string max_turns": {"prompt": FOLLOW_UP, "max_turns": "3"},
+            "float max_turns": {"prompt": FOLLOW_UP, "max_turns": 2.0},
+            "null max_turns": {"prompt": FOLLOW_UP, "max_turns": None},
             "array body": [FOLLOW_UP],
         }
         for label, request in bad.items():
@@ -415,6 +468,8 @@ class HostedHistoryRelayTest(unittest.IsolatedAsyncioTestCase):
             "max_history_entries": 40,
             "max_history_characters": 12000,
             "max_session_id_characters": 128,
+            "tools": ["none"],
+            "max_turns": relay_server.MAX_QUERY_TURNS,
         })
         self.assertNotIn(TOKEN, json.dumps(caps))
         self.assertEqual(len(self.launches), 1, "capabilities run catalog discovery only")
