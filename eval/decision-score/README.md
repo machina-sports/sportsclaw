@@ -32,8 +32,9 @@ Each pick is also flagged for human review when **mean < 0.60** *or*
 ## Running it
 
 The relay must expose `/api/decide` with cloud egress opted in
-(`SPORTSCLAW_DECISION_DATA_POLICY=cloud_allowed`); otherwise every call comes
-back refused as `local_only`.
+(`SPORTSCLAW_DECISION_DATA_POLICY=cloud_allowed`); otherwise the relay answers
+HTTP 503 ("decision API is disabled by data policy") and the run stops at the
+first pick, as it does for a bad token (401/403) or a relay without the route (404).
 
 ```bash
 export SPORTSCLAW_DECISION_URL=https://<relay-host>   # relay exposing /api/decide

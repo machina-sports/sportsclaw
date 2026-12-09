@@ -113,12 +113,12 @@ class Summarize(unittest.TestCase):
         self.assertEqual(summ["n"], 4)
         self.assertEqual(summ["mean_grounded"], 0.70)
         self.assertEqual(summ["mean_ungrounded"], 0.25)
-        self.assertTrue(summ["discrimina"])  # 0.70 - 0.25 = 0.45 >= 0.2
+        self.assertTrue(summ["discriminates"])  # 0.70 - 0.25 = 0.45 >= 0.2
         self.assertEqual(summ["flagged_for_review"], 1)
 
     def test_no_discrimination_when_delta_small(self):
         summ = ev.summarize([self._row(0.60, True), self._row(0.55, False)])
-        self.assertFalse(summ["discrimina"])  # delta 0.05 < 0.2
+        self.assertFalse(summ["discriminates"])  # delta 0.05 < 0.2
 
 
 class BuildState(unittest.TestCase):
@@ -126,6 +126,28 @@ class BuildState(unittest.TestCase):
         pick = {"question": "q", "pick": "p", "evidence": "e", "id": "x"}
         self.assertEqual(json.loads(ev.build_state(pick)),
                          {"user_question": "q", "pick": "p", "evidence": "e"})
+
+
+class TestRelayHTTPError(unittest.TestCase):
+    def _http_error(self, status, body):
+        import io
+        import urllib.error
+
+        return urllib.error.HTTPError(
+            "http://relay/api/decide", status, "Service Unavailable", {}, io.BytesIO(body)
+        )
+
+    def test_reads_relay_error_message(self):
+        err = ev.relay_error(
+            self._http_error(503, b'{"status": false, "error": "decision API is disabled by data policy"}')
+        )
+        self.assertEqual(str(err), "HTTP 503: decision API is disabled by data policy")
+        self.assertTrue(err.fatal)
+
+    def test_non_json_body_keeps_status_line(self):
+        err = ev.relay_error(self._http_error(429, b"<html>busy</html>"))
+        self.assertEqual(str(err), "HTTP 429: Service Unavailable")
+        self.assertFalse(err.fatal)
 
 
 if __name__ == "__main__":

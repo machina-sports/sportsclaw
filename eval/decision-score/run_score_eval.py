@@ -22,7 +22,8 @@ Usage:
     python run_score_eval.py --limit 5 # run only the first 5 (quick check)
 
 The relay must have cloud egress opted in (``SPORTSCLAW_DECISION_DATA_POLICY=
-cloud_allowed``); otherwise every call comes back refused as ``local_only``.
+cloud_allowed``); otherwise it answers HTTP 503 ("decision API is disabled by
+data policy") and the run stops at the first pick.
 Standard library only — no third-party dependency.
 """
 
@@ -44,6 +45,29 @@ PICKS_PATH = HERE / "picks.json"
 DECISION_PATH = "/api/decide"
 AUTH_HEADER = "X-Auth-Token"
 HTTP_TIMEOUT_S = 15
+# Statuses that would fail every remaining pick the same way: stop the run.
+FATAL_HTTP_STATUSES = (401, 403, 404, 503)
+
+
+class RelayHTTPError(RuntimeError):
+    """A non-2xx /api/decide reply, with the relay's own error message."""
+
+    def __init__(self, status: int, message: str):
+        super().__init__(f"HTTP {status}: {message}")
+        self.status = status
+        self.fatal = status in FATAL_HTTP_STATUSES
+
+
+def relay_error(err: urllib.error.HTTPError) -> RelayHTTPError:
+    """Read the relay's ``{"error": ...}`` body so the cause is not lost."""
+    message = err.reason or "request failed"
+    try:
+        body = json.loads(err.read().decode("utf-8"))
+        if isinstance(body, dict) and isinstance(body.get("error"), str):
+            message = body["error"]
+    except Exception:  # noqa: BLE001 - keep the status line when the body is not JSON
+        pass
+    return RelayHTTPError(err.code, str(message))
 
 # ── Score question design ─────────────────────────────────────────────────────
 # Three yes/no propositions asked as `noul` questions, each returning a 0-1
@@ -172,8 +196,11 @@ def make_decider():
             method="POST",
             headers={"Content-Type": "application/json", AUTH_HEADER: token},
         )
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        try:
+            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as err:
+            raise relay_error(err) from None
 
     return decide
 
@@ -216,7 +243,7 @@ def summarize(rows: list[dict]) -> dict:
         "mean_ungrounded": grp(False),
         "flagged_for_review": sum(1 for r in rows if r.get("review")),
         "p50_latency_s": round(statistics.median(lat), 3) if lat else None,
-        "discrimina": (
+        "discriminates": (
             grp(True) is not None
             and grp(False) is not None
             and grp(True) - grp(False) >= 0.2
@@ -232,7 +259,7 @@ def to_markdown(rows: list[dict], summ: dict) -> str:
         f"- Mean (grounded): **{summ['mean_grounded']}** · Mean (ungrounded): "
         f"**{summ['mean_ungrounded']}**",
         f"- Discriminates grounded vs ungrounded (Δ≥0.2): "
-        f"**{'YES ✅' if summ['discrimina'] else 'NO ⚠️'}**",
+        f"**{'YES ✅' if summ['discriminates'] else 'NO ⚠️'}**",
         f"- Flagged for review: **{summ['flagged_for_review']}**",
         f"- p50 latency: **{summ['p50_latency_s']}s**",
         "",
@@ -281,6 +308,11 @@ def main():
     for i, p in enumerate(picks, 1):
         try:
             row = run_one(decide, p)
+        except RelayHTTPError as e:
+            print(f"  [{i}/{len(picks)}] {p.get('id')} ERROR: {e}")
+            if e.fatal:
+                sys.exit("Stopping: every remaining pick would fail the same way.")
+            continue
         except (RuntimeError, urllib.error.URLError, OSError, KeyError, ValueError) as e:
             print(f"  [{i}/{len(picks)}] {p.get('id')} ERROR: {e}")
             continue
@@ -297,7 +329,7 @@ def main():
     (HERE / "results.md").write_text(to_markdown(rows, summ), encoding="utf-8")
     print("\nOK -> results.json + results.md")
     print(f"grounded={summ['mean_grounded']}  ungrounded={summ['mean_ungrounded']}  "
-          f"discrimina={summ['discrimina']}  review={summ['flagged_for_review']}  "
+          f"discriminates={summ['discriminates']}  review={summ['flagged_for_review']}  "
           f"p50={summ['p50_latency_s']}s")
 
 
