@@ -114,9 +114,36 @@ async def process(cmd, env, *, with_stdin=False):
                 await asyncio.gather(stderr, return_exceptions=True)
 
 
-async def buffered(cmd, env, timeout, stdin=None, *, until_result=False):
-    """until_result: return as soon as a complete result line is out; the child may finish in the background."""
+# A progress observer sees whole lines up to this size; a longer line (a big tool input) is skipped for it.
+MAX_OBSERVED_LINE_BYTES = 256 * 1024
+
+
+def _line_splitter(on_line):
+    """Feeds on_line each complete stdout line, without its newline. Never raises into the pump."""
+    state = {"buf": b"", "skip": False}
+
+    def feed(chunk):
+        lines = chunk.split(b'\n')
+        for part in lines[:-1]:
+            line, skip = state["buf"] + part, state["skip"]
+            state["buf"], state["skip"] = b"", False
+            if not skip:
+                try:
+                    on_line(line)
+                except Exception:  # an observer is never allowed to break the run
+                    pass
+        if not state["skip"]:
+            state["buf"] += lines[-1]
+            if len(state["buf"]) > MAX_OBSERVED_LINE_BYTES:
+                state["buf"], state["skip"] = b"", True
+    return feed
+
+
+async def buffered(cmd, env, timeout, stdin=None, *, until_result=False, on_line=None):
+    """until_result: return as soon as a complete result line is out; the child may finish in the background.
+    on_line: called with each complete stdout line as it arrives (progress), never with partial lines."""
     started = time.monotonic()
+    feed = _line_splitter(on_line) if on_line is not None else None
     async with process(cmd, env, with_stdin=stdin is not None) as (proc, stderr):
         prefix = b''
         last_event = 'none'
@@ -129,6 +156,8 @@ async def buffered(cmd, env, timeout, stdin=None, *, until_result=False):
             nonlocal prefix, last_event, result_observed
             if seen is not None:
                 seen.append(chunk)
+            if feed is not None:
+                feed(chunk)
             lines = chunk.split(b'\n')
             for line in lines[:-1]:
                 match = EVENT_PREFIX.match(prefix + line[:96])

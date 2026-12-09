@@ -289,3 +289,19 @@ class UntilResultTest(QueryRuntimeTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LineSplitterTest(unittest.TestCase):
+    def test_whole_lines_only_across_chunks_and_long_lines_skipped(self):
+        seen = []
+        feed = query_runtime._line_splitter(seen.append)
+        feed(b'{"a": 1}\n{"b"')
+        feed(b': 2}\n' + b"x" * (query_runtime.MAX_OBSERVED_LINE_BYTES + 1))
+        feed(b'tail of a long line\n{"c": 3}\npartial')
+        self.assertEqual(seen, [b'{"a": 1}', b'{"b": 2}', b'{"c": 3}'])
+
+    def test_an_observer_error_never_breaks_the_pump(self):
+        def boom(_line):
+            raise RuntimeError("observer")
+        feed = query_runtime._line_splitter(boom)
+        feed(b'{"a": 1}\n{"b": 2}\n')
