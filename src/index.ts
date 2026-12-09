@@ -2427,6 +2427,7 @@ export function buildOneShotRunOptions(params: {
   delegated: boolean;
   images?: RunOptions["images"];
   onProgress?: RunOptions["onProgress"];
+  streamText?: boolean;
   abortSignal?: AbortSignal;
   slip?: RunOptions["slip"];
   onSlipResult?: RunOptions["onSlipResult"];
@@ -2445,6 +2446,7 @@ export function buildOneShotRunOptions(params: {
     ...(params.delegated ? { delegationDepth: 1 as const } : {}),
     ...(params.images ? { images: params.images } : {}),
     ...(params.onProgress ? { onProgress: params.onProgress } : {}),
+    ...(params.streamText && params.onProgress ? { streamText: true } : {}),
     ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
     ...(params.slip !== undefined ? { slip: params.slip } : {}),
     ...(params.onSlipResult ? { onSlipResult: params.onSlipResult } : {}),
@@ -2816,6 +2818,8 @@ async function cmdQuery(args: string[]): Promise<void> {
   const forceJson = args.includes("--json");
   const yoloMode = args.includes("--yolo");
   const delegated = args.includes("--delegated");
+  // Headless only: stream the answer text as text_delta progress lines.
+  const streamTextFlag = args.includes("--stream-text");
   const explicitFormat = args.find((a) => a.startsWith("--format="))?.split("=")[1];
   const formatArg = explicitFormat ?? (forcePipe || forceJson ? "markdown" : "cli");
 
@@ -2864,7 +2868,7 @@ async function cmdQuery(args: string[]): Promise<void> {
 
   const filteredArgs = args.filter((a) =>
     a !== "--verbose" && a !== "-v" && a !== "--pipe" &&
-    a !== "--json" && a !== "--yolo" && a !== "--delegated" && !a.startsWith("--format=")
+    a !== "--json" && a !== "--yolo" && a !== "--delegated" && a !== "--stream-text" && !a.startsWith("--format=")
   );
   const prompt = filteredArgs.join(" ");
 
@@ -2972,6 +2976,7 @@ async function cmdQuery(args: string[]): Promise<void> {
         delegated,
         images: inboundImages,
         onProgress: (event) => emitNdjson({ ...event, category: "progress" }),
+        streamText: streamTextFlag,
         ...conversation,
         ...(conversation.slip !== undefined
           ? {
@@ -3583,6 +3588,7 @@ function printHelp(): void {
   console.log("  --yolo           Bypass all Y/n approval prompts (autonomous execution)");
   console.log("  --json           Force headless NDJSON output (no spinners/clack)");
   console.log("  --pipe           Alias for --json (legacy)");
+  console.log("  --stream-text    With --json: stream answer text as text_delta progress lines");
   console.log("  --agent <id>     Select exactly one active native agent");
   console.log("  --temperature <n> Pin sampling temperature (0-2) for every model call");
   console.log("  --seed <n>       Pin the sampling seed where the provider supports one");

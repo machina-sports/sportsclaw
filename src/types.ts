@@ -862,7 +862,17 @@ export type ToolProgressEvent =
       /** Whether the output was cut at TOOL_OUTPUT_CHAR_CAP. */
       truncated?: boolean;
     }
-  | { type: "synthesizing" };
+  | { type: "synthesizing" }
+  /**
+   * Answer text as the model writes it (RunOptions.streamText only), coalesced.
+   * `step` counts model calls in the tool loop from 0: text of a step that ends in
+   * tool calls is a preamble, so a delta with a new step replaces the draft.
+   * The final answer may still differ (post-passes can rewrite it): the run's
+   * result is authoritative.
+   */
+  | { type: "text_delta"; step: number; delta: string }
+  /** Drop the streamed draft so far: the model call is being retried or replaced. */
+  | { type: "text_reset" };
 
 /**
  * A tool defined in the embedding application's own code (sportsclawConfig.hostTools).
@@ -941,6 +951,11 @@ export interface RunOptions {
   sessionId?: string;
   /** Structured progress callback for tool execution tracking. */
   onProgress?: (event: ToolProgressEvent) => void;
+  /**
+   * Stream the main pass's answer text to onProgress as `text_delta` and
+   * `text_reset` events. Off by default, so existing consumers see no new events.
+   */
+  streamText?: boolean;
   /** Abort signal for cancelling an in-flight run. */
   abortSignal?: AbortSignal;
   /** Image attachments from the user (vision input). */

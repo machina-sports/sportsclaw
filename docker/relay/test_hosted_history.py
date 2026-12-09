@@ -38,6 +38,7 @@ RESULT = b'{"type": "result", "text": "ok"}\n'
 ENGINE_ERROR = b'{"type": "error", "error": "model failed"}\n'
 STEPS = {"contract": "run-steps-v1"}
 PROGRESS = {"contract": "run-progress-v1"}
+PROGRESS_TEXT = {"contract": "run-progress-v2"}
 
 
 class _Lines:
@@ -208,12 +209,70 @@ class HostedHistoryRelayTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_progress_request_is_exact_and_advertised(self):
         launches = len(self.launches)
-        for bad in ({"contract": "run-progress-v2"}, {"contract": "run-progress-v1", "x": 1}, "run-progress-v1", None):
+        for bad in ({"contract": "run-progress-v3"}, {"contract": "run-progress-v1", "x": 1},
+                    {"contract": "run-progress-v2", "x": 1}, "run-progress-v1", None):
             status, body = await self._sync({"prompt": FOLLOW_UP, "progress": bad})
             self.assertEqual((status, body.get("error")), (400, "invalid progress"))
         self.assertEqual(len(self.launches), launches, "no subprocess may start for a refused request")
         caps = await (await self.client.get("/api/capabilities", headers=AUTH)).json()
         self.assertEqual(caps["progress_contract"], "run-progress-v1")
+        self.assertEqual(caps["progress_contracts"], ["run-progress-v1", "run-progress-v2"])
+
+    def _text_run_stdout(self):
+        def line(event):
+            return (json.dumps(event) + "\n").encode()
+        return b"".join([
+            line({"type": "start", "timestamp": "2026-12-09T22:00:00.000Z"}),
+            line({"type": "text_delta", "step": 0, "delta": "Checking.", "category": "progress"}),
+            line({"type": "tool_start", "toolName": "nba_scoreboard", "toolCallId": "c1", "skillName": "nba", "category": "progress"}),
+            line({"type": "tool_finish", "toolName": "nba_scoreboard", "toolCallId": "c1", "durationMs": 10, "success": True,
+                  "skillName": "nba", "category": "progress"}),
+            line({"type": "synthesizing", "category": "progress"}),
+            line({"type": "text_reset", "category": "progress"}),
+            line({"type": "text_delta", "step": 1, "delta": "SECRET-ANSWER Lakers ", "category": "progress"}),
+            line({"type": "text_delta", "step": "1", "delta": "bad step"}),
+            line({"type": "text_delta", "step": True, "delta": "bool step"}),
+            line({"type": "text_delta", "step": 1, "delta": ""}),
+            line({"type": "text_delta", "step": 1, "delta": "x" * (relay_server.MAX_TEXT_DELTA_CHARS + 1)}),
+            line({"type": "text_delta", "step": 1, "delta": "won.", "category": "progress"}),
+            RESULT,
+        ])
+
+    async def test_progress_v2_streams_answer_text_and_never_logs_it(self):
+        self.engine_stdout = self._text_run_stdout()
+        with mock.patch.object(relay_server, "log") as log:
+            status, lines = await self._progress({"prompt": FOLLOW_UP, "progress": PROGRESS_TEXT})
+        self.assertEqual(status, 200)
+        self.assertIn("--stream-text", self.launches[-1]["cmd"])
+        text = [e for e in lines if e["type"] in ("text", "text_reset")]
+        self.assertEqual(text, [
+            {"type": "text", "step": 0, "delta": "Checking."},
+            {"type": "text_reset"},
+            {"type": "text", "step": 1, "delta": "SECRET-ANSWER Lakers "},
+            {"type": "text", "step": 1, "delta": "won."},
+        ])
+        # Text sits between the stages, in engine order.
+        kinds = [e.get("stage", e["type"]) for e in lines if e["type"] != "heartbeat"]
+        self.assertEqual(kinds, ["started", "text", "tool_start", "tool_finish", "writing",
+                                 "text_reset", "text", "text", "response"])
+        self.assertEqual(lines[-1]["body"]["text"], "ok", "the response line stays the answer")
+        logged = str(log.call_args_list)
+        self.assertNotIn("SECRET-ANSWER", logged)
+        self.assertNotIn("Checking.", logged)
+        timing = [str(c) for c in log.call_args_list if "timing" in str(c)]
+        self.assertIn("first_text_ms=", timing[0])
+        self.assertIn("text_chars=", timing[0])
+
+    async def test_progress_v1_and_plain_sync_never_stream_text(self):
+        self.engine_stdout = self._text_run_stdout()
+        status, lines = await self._progress({"prompt": FOLLOW_UP, "progress": PROGRESS})
+        self.assertEqual(status, 200)
+        self.assertNotIn("--stream-text", self.launches[-1]["cmd"])
+        self.assertFalse([e for e in lines if e["type"] in ("text", "text_reset")])
+        status, body = await self._sync({"prompt": FOLLOW_UP})
+        self.assertEqual(status, 200)
+        self.assertNotIn("--stream-text", self.launches[-1]["cmd"])
+        self.assertEqual(body["text"], "ok")
 
     async def test_heartbeat_keeps_a_quiet_stream_open(self):
         release = asyncio.Event()

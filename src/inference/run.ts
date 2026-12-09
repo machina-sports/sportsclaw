@@ -355,3 +355,48 @@ export async function image(
     throw err;
   }
 }
+
+/**
+ * Runs a model call through `stream()` and hands each piece of answer text to
+ * `onText` as it arrives, tagged with the zero-based step (one model call of a
+ * tool loop). Resolves to the fields of a `generateText` result that callers
+ * read (text, steps, response, totalUsage, usage, finishReason), so a caller
+ * can switch between the two without other changes. Reasoning text is never
+ * passed on. A stream error is thrown as the original error (an APICallError
+ * keeps its statusCode), and an abort throws like `generateText` does.
+ * A throwing `onText` never breaks the run.
+ */
+export async function streamWithText<TOOLS extends ToolSet = {}>(
+  ctx: InferenceContext,
+  params: Parameters<typeof streamText<TOOLS>>[0],
+  onText: (step: number, delta: string) => void,
+  impl?: typeof streamText<TOOLS>,
+) {
+  const result = stream<TOOLS>(ctx, { ...params, onError: params.onError ?? (() => {}) }, impl);
+  let step = -1;
+  for await (const part of result.fullStream) {
+    if (part.type === "start-step") step++;
+    else if (part.type === "text-delta") {
+      if (!part.text) continue;
+      try {
+        onText(Math.max(step, 0), part.text);
+      } catch {
+        // observers never break the run
+      }
+    } else if (part.type === "error") throw part.error;
+    else if (part.type === "abort") break;
+  }
+  const signal = params.abortSignal;
+  if (signal?.aborted) {
+    throw signal.reason instanceof Error ? signal.reason : new DOMException("The operation was aborted.", "AbortError");
+  }
+  const [text, steps, response, totalUsage, usage, finishReason] = await Promise.all([
+    result.text,
+    result.steps,
+    result.response,
+    result.totalUsage,
+    result.usage,
+    result.finishReason,
+  ]);
+  return { text, steps, response, totalUsage, usage, finishReason };
+}
