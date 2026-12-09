@@ -55,3 +55,16 @@ tool call, in the order they finished, at most 50. The relay builds it from the 
 `tool_finish` progress events and never copies a tool's input, output or error text. An empty
 list means no valid completion event was observed. A request without `steps` gets the same response keys as
 before. `/api/query` refuses it, because the stream already carries every progress event.
+
+`POST /api/query/sync` also accepts an opt-in `progress: {"contract": "run-progress-v1"}`, advertised
+in capabilities as `progress_contract`. The route then answers `200` with `application/x-ndjson`
+(and `X-Accel-Buffering: no`) instead of one JSON body: progress lines while the run goes, a
+`{"type": "heartbeat"}` line at least every 10 seconds while nothing else happens, and exactly one
+last line `{"type": "response", "http_status": <status>, "body": <the plain sync body>}`. Every
+other contract (caller history, slip, artifact, market, steps) is acknowledged in that body exactly
+as on the plain route. A caller that loses the stream before the response line knows nothing about
+the outcome. Progress lines are `{"type": "progress", "stage", "at_ms"}` with `stage` one of
+`started`, `memory`, `routing`, `thinking`, `tool_start` (plus `tool`, `skill`), `tool_finish` (plus
+`tool`, `skill`, `ms`, `ok`) and `writing`. `at_ms` counts from the relay's spawn of the run. They
+carry no prompt, tool input or output, error text, agent or model name. Every sync run also logs one
+`sync: timing` line with the same stage times and its tool count, so slow answers can be measured.

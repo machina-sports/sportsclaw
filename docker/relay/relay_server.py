@@ -273,6 +273,9 @@ def query_guard(handler):
                     raise ValueError("market requires history_mode caller with history")
                 if parse_market_turn_input(body["market"]) is None:
                     raise ValueError("invalid market")
+            if "progress" in body and body["progress"] != {"contract": RUN_PROGRESS_CONTRACT}:
+                # Opt-in run-progress-v1: the sync route answers as NDJSON progress, then its usual body.
+                raise ValueError("invalid progress")
             if "steps" in body and body["steps"] != {"contract": RUN_STEPS_CONTRACT}:
                 # Opt-in run-steps-v1: the relay lists the run's finished tool calls itself.
                 raise ValueError("invalid steps")
@@ -339,6 +342,7 @@ async def capabilities(request):
             **({"artifact_contract": ARTIFACT_TURN_CONTRACT} if artifacts_enabled() else {}),
             **({"market_contract": MARKET_TURN_CONTRACT} if market_cards_enabled() else {}),
             "steps_contract": RUN_STEPS_CONTRACT,
+            "progress_contract": RUN_PROGRESS_CONTRACT,
         })
     except Exception:
         return web.json_response({"status": False, "error": "capability discovery unavailable"}, status=503)
@@ -691,10 +695,20 @@ async def query_sync(request: web.Request) -> web.Response:
     except Exception as error:
         return _agent_error_response(error)
 
+    if body.get("progress") != {"contract": RUN_PROGRESS_CONTRACT}:
+        payload, status = await _query_sync_result(body, user_id, timeout)
+        return web.json_response(payload, status=status)
+    return await _progress_response(request, body, user_id, timeout)
+
+
+async def _query_sync_result(body: dict, user_id: str, timeout: int, on_progress=None) -> tuple[dict, int]:
+    """Runs one buffered query: the sync response body and its HTTP status."""
+    prompt = body["prompt"]
+    started_at = time.monotonic()
     cmd = _build_cmd(body)
+    watch = RunWatch(started_at, on_progress)
     env = _build_env(body)
     stdin = _build_stdin(body)
-    started_at = time.monotonic()
     # Validated by query_guard. Its request text, context and answer stay out of logs.
     slip_input = body.get("slip")
     # Validated by query_guard. Artifact titles and HTML never reach the logs.
@@ -705,8 +719,11 @@ async def query_sync(request: web.Request) -> web.Response:
     log(f"sync: request prompt_chars={len(prompt)} caller_history={'history' in body}")
 
     try:
-        stdout_bytes, stderr_bytes, returncode = await buffered(cmd, env, timeout, stdin, until_result=True)
+        stdout_bytes, stderr_bytes, returncode = await buffered(
+            cmd, env, timeout, stdin, until_result=True, on_line=watch.line)
         elapsed_ms = int((time.monotonic() - started_at) * 1000)
+        # Stage times only (no prompt, tool input or answer): where a slow answer spent its time.
+        log(f"sync: timing {watch.summary(elapsed_ms)}")
 
         stdout_text = stdout_bytes.decode() if stdout_bytes else ""
 
@@ -774,12 +791,12 @@ async def query_sync(request: web.Request) -> web.Response:
             log(f"sync: {parse_failures} NDJSON line(s) failed to parse")
 
         if error_text or returncode != 0:
-            return web.json_response({
+            return {
                 "status": False,
                 "error": error_text or "Query engine failed",
                 "user_id": user_id,
                 "elapsed_ms": elapsed_ms,
-            }, status=500)
+            }, 500
 
         # A requested slip needs exactly one native result acknowledging this
         # exact input; an unrequested one is never passed through. No
@@ -790,20 +807,20 @@ async def query_sync(request: web.Request) -> web.Response:
                 slip_result = parse_slip_turn_result(result_events[0].get("slip"), slip_input)
             if slip_result is None:
                 log("sync: slip acknowledgement missing or invalid")
-                return web.json_response({
+                return {
                     "status": False,
                     "error": "slip acknowledgement missing or invalid",
                     "user_id": user_id,
                     "elapsed_ms": elapsed_ms,
-                }, status=502)
+                }, 502
         elif any("slip" in event for event in result_events):
             log("sync: unrequested slip result refused")
-            return web.json_response({
+            return {
                 "status": False,
                 "error": "unrequested slip result",
                 "user_id": user_id,
                 "elapsed_ms": elapsed_ms,
-            }, status=502)
+            }, 502
 
         # A requested artifact needs exactly one native result echoing this
         # request's nonce; an unrequested one is never passed through.
@@ -813,22 +830,22 @@ async def query_sync(request: web.Request) -> web.Response:
                 artifact_result = parse_artifact_turn_result(result_events[0].get("artifact"), artifact_input)
             if artifact_result is None:
                 log("sync: artifact acknowledgement missing or invalid")
-                return web.json_response({
+                return {
                     "status": False,
                     "error": "artifact acknowledgement missing or invalid",
                     "user_id": user_id,
                     "elapsed_ms": elapsed_ms,
-                }, status=502)
+                }, 502
             outcome = "submitted" if artifact_result["artifact"] else (artifact_result["reasonCode"] or "none")
             log(f"sync: artifact {outcome}")
         elif any("artifact" in event for event in result_events):
             log("sync: unrequested artifact result refused")
-            return web.json_response({
+            return {
                 "status": False,
                 "error": "unrequested artifact result",
                 "user_id": user_id,
                 "elapsed_ms": elapsed_ms,
-            }, status=502)
+            }, 502
 
         # A requested market turn needs exactly one native result echoing this
         # request's nonce; unrequested market cards are never passed through.
@@ -838,22 +855,22 @@ async def query_sync(request: web.Request) -> web.Response:
                 market_result = parse_market_turn_result(result_events[0].get("market"), market_input)
             if market_result is None:
                 log("sync: market acknowledgement missing or invalid")
-                return web.json_response({
+                return {
                     "status": False,
                     "error": "market acknowledgement missing or invalid",
                     "user_id": user_id,
                     "elapsed_ms": elapsed_ms,
-                }, status=502)
+                }, 502
             outcome = f"cards={len(market_result['markets'])}" if market_result["markets"] else (market_result["reasonCode"] or "none")
             log(f"sync: market {outcome}")
         elif any("market" in event for event in result_events):
             log("sync: unrequested market result refused")
-            return web.json_response({
+            return {
                 "status": False,
                 "error": "unrequested market result",
                 "user_id": user_id,
                 "elapsed_ms": elapsed_ms,
-            }, status=502)
+            }, 502
 
         if result_text is not None:
             resp = {
@@ -885,32 +902,32 @@ async def query_sync(request: web.Request) -> web.Response:
             if videos:
                 resp["videos"] = videos
                 log(f"sync: returning {len(videos)} video(s)")
-            return web.json_response(resp)
+            return resp, 200
 
         # Fallback: no result event parsed
         log(f"sync: no result event found in {line_num} lines")
         if returncode == 0:
-            return web.json_response({
+            return {
                 "status": False,
                 "error": "Query completed without a result event",
                 "user_id": user_id,
                 "elapsed_ms": elapsed_ms,
-            }, status=502)
+            }, 502
         else:
-            return web.json_response({
+            return {
                 "status": False,
                 "error": "Query engine failed",
                 "returncode": returncode,
                 "elapsed_ms": elapsed_ms,
-            }, status=500)
+            }, 500
 
     except asyncio.TimeoutError:
-        return web.json_response({
+        return {
             "status": False,
             "error": f"Query timed out after {timeout}s",
-        }, status=504)
+        }, 504
     except (ValueError, OSError):
-        return web.json_response({"status": False, "error": "Query engine failed"}, status=502)
+        return {"status": False, "error": "Query engine failed"}, 502
 
 
 # ---------------------------------------------------------------------------
@@ -1120,6 +1137,129 @@ def _run_step(event: dict) -> dict | None:
         "durationMs": int(round(duration)),
         "success": success,
     }
+
+
+RUN_PROGRESS_CONTRACT = "run-progress-v1"
+# A progress stream writes a heartbeat line at least this often, so proxies keep it open.
+PROGRESS_HEARTBEAT_SECONDS = 10
+# Phase labels are the engine's own text (agent and model names): only these known stages are passed on.
+_PHASES = (("Loading memory", "memory"), ("Routing to skills", "routing"))
+
+
+class RunWatch:
+    """Watches one run's stdout lines: stage times for the log, and display-only progress.
+
+    Progress carries a stage, a tool's name and skill, its duration and whether it
+    succeeded: never a prompt, a tool input or output, an error text or a phase
+    label (those name agents and models).
+    """
+
+    def __init__(self, started_at: float, on_progress=None):
+        self.started_at = started_at
+        self.on_progress = on_progress
+        self.marks: dict[str, int] = {}
+        self.tools = 0
+        self.tool_ms = 0
+
+    def _ms(self) -> int:
+        return int((time.monotonic() - self.started_at) * 1000)
+
+    def _mark(self, name: str, at: int) -> None:
+        self.marks.setdefault(name, at)
+
+    def line(self, raw: bytes) -> None:
+        if not raw.strip():
+            return
+        try:
+            event = json.loads(raw)
+        except (ValueError, UnicodeDecodeError):
+            return
+        if not isinstance(event, dict):
+            return
+        progress = self._progress(event, self._ms())
+        if progress is not None and self.on_progress is not None:
+            self.on_progress(progress)
+
+    def _progress(self, event: dict, at: int) -> dict | None:
+        etype = event.get("type")
+        if etype == "start":
+            self._mark("start", at)
+            return {"type": "progress", "stage": "started", "at_ms": at}
+        if etype == "phase":
+            label = event.get("label")
+            stage = next((name for prefix, name in _PHASES if label == prefix), "thinking")
+            self._mark(stage, at)
+            return {"type": "progress", "stage": stage, "at_ms": at}
+        if etype == "tool_start":
+            name, skill = event.get("toolName"), event.get("skillName")
+            if not isinstance(name, str) or not _STEP_NAME.fullmatch(name):
+                return None
+            self._mark("first_tool", at)
+            return {"type": "progress", "stage": "tool_start", "at_ms": at, "tool": name,
+                    "skill": skill if isinstance(skill, str) and _STEP_NAME.fullmatch(skill) else None}
+        if etype == "tool_finish":
+            step = _run_step(event)
+            if step is None:
+                return None
+            self.tools += 1
+            self.tool_ms += step["durationMs"]
+            return {"type": "progress", "stage": "tool_finish", "at_ms": at, "tool": step["toolName"],
+                    "skill": step["skillName"], "ms": step["durationMs"], "ok": step["success"]}
+        if etype == "synthesizing":
+            self._mark("writing", at)
+            return {"type": "progress", "stage": "writing", "at_ms": at}
+        if etype == "result":
+            self._mark("result", at)
+        return None
+
+    def summary(self, elapsed_ms: int) -> str:
+        marks = " ".join(f"{name}_ms={self.marks[name]}" for name in
+                         ("start", "memory", "routing", "thinking", "first_tool", "writing", "result") if name in self.marks)
+        return f"{marks} tools={self.tools} tool_ms={self.tool_ms} total_ms={elapsed_ms}".strip()
+
+
+async def _progress_response(request: web.Request, body: dict, user_id: str, timeout: int) -> web.StreamResponse:
+    """`run-progress-v1`: the same sync run, as NDJSON. Progress lines while it runs, then exactly
+    one `{"type": "response", "http_status", "body"}` line holding what the plain sync route returns.
+
+    A caller that loses the stream before the response line knows nothing about the outcome.
+    """
+    response = web.StreamResponse(status=200, headers={
+        "Content-Type": "application/x-ndjson",
+        "Cache-Control": "no-cache",
+        "X-Accel-Buffering": "no",
+    })
+    await response.prepare(request)
+    queue: asyncio.Queue = asyncio.Queue()
+    run = asyncio.create_task(_query_sync_result(body, user_id, timeout, on_progress=queue.put_nowait))
+
+    async def write(event: dict) -> None:
+        await response.write(json.dumps(event).encode() + b"\n")
+
+    try:
+        while not run.done() or not queue.empty():
+            getter = asyncio.ensure_future(queue.get())
+            done, _ = await asyncio.wait({getter, run}, timeout=PROGRESS_HEARTBEAT_SECONDS,
+                                         return_when=asyncio.FIRST_COMPLETED)
+            if getter in done:
+                await write(getter.result())
+                continue
+            getter.cancel()
+            if not done:
+                await write({"type": "heartbeat"})
+        try:
+            payload, status = run.result()
+        except asyncio.TimeoutError:
+            payload, status = {"status": False, "error": f"Query timed out after {timeout}s"}, 504
+        except (ValueError, OSError):
+            payload, status = {"status": False, "error": "Query engine failed"}, 502
+        await write({"type": "response", "http_status": status, "body": payload})
+        await response.write_eof()
+    except (ConnectionResetError, asyncio.CancelledError):
+        # The caller left: the run is cancelled with its connection, as on the plain sync route.
+        run.cancel()
+        raise
+    return response
 
 
 def _build_stdin(body: dict) -> bytes | None:

@@ -37,6 +37,7 @@ CATALOG = json.dumps({key: [] for key in (
 RESULT = b'{"type": "result", "text": "ok"}\n'
 ENGINE_ERROR = b'{"type": "error", "error": "model failed"}\n'
 STEPS = {"contract": "run-steps-v1"}
+PROGRESS = {"contract": "run-progress-v1"}
 
 
 class _Lines:
@@ -146,6 +147,90 @@ class HostedHistoryRelayTest(unittest.IsolatedAsyncioTestCase):
                 await response.read()
                 self.assertNotIn("private-prompt-marker", str(log.call_args_list))
                 self.assertNotIn("private-user-marker", str(log.call_args_list))
+
+    # -- run progress ----------------------------------------------------
+
+    async def _progress(self, body):
+        response = await self.client.post("/api/query/sync", json=body, headers=AUTH)
+        self.assertEqual(response.headers.get("Content-Type", "").split(";")[0], "application/x-ndjson")
+        self.assertEqual(response.headers.get("X-Accel-Buffering"), "no")
+        return response.status, [json.loads(line) for line in (await response.text()).splitlines() if line.strip()]
+
+    async def test_progress_streams_stages_then_the_exact_sync_body(self):
+        def line(event):
+            return (json.dumps(event) + "\n").encode()
+        self.engine_stdout = b"".join([
+            line({"type": "start", "timestamp": "2026-12-09T22:00:00.000Z"}),
+            line({"type": "phase", "label": "Routing to skills", "category": "progress"}),
+            line({"type": "phase", "label": "SECRET-AGENT · Reasoning (SECRET-MODEL)", "category": "progress"}),
+            line({"type": "tool_start", "toolName": "nba_scoreboard", "toolCallId": "c1", "skillName": "nba", "category": "progress"}),
+            line({"type": "tool_finish", "toolName": "nba_scoreboard", "toolCallId": "c1", "durationMs": 640.4, "success": True,
+                  "skillName": "nba", "input": {"q": "SECRET-INPUT"}, "error": "SECRET-ERROR", "category": "progress"}),
+            line({"type": "tool_start", "toolName": "bad name; rm", "toolCallId": "c2"}),
+            line({"type": "synthesizing", "category": "progress"}),
+            RESULT,
+        ])
+        with mock.patch.object(relay_server, "log") as log:
+            status, lines = await self._progress({"prompt": FOLLOW_UP, "user_id": "u1", "progress": PROGRESS, "steps": STEPS})
+        self.assertEqual(status, 200)
+        self.assertNotIn("SECRET", json.dumps(lines))
+        progress = [{k: v for k, v in e.items() if k != "at_ms"} for e in lines if e["type"] == "progress"]
+        self.assertEqual(progress, [
+            {"type": "progress", "stage": "started"},
+            {"type": "progress", "stage": "routing"},
+            {"type": "progress", "stage": "thinking"},
+            {"type": "progress", "stage": "tool_start", "tool": "nba_scoreboard", "skill": "nba"},
+            {"type": "progress", "stage": "tool_finish", "tool": "nba_scoreboard", "skill": "nba", "ms": 640, "ok": True},
+            {"type": "progress", "stage": "writing"},
+        ])
+        self.assertTrue(all(isinstance(e["at_ms"], int) for e in lines if e["type"] == "progress"))
+        final = lines[-1]
+        self.assertEqual((final["type"], final["http_status"]), ("response", 200))
+        self.assertEqual(final["body"]["text"], "ok")
+        self.assertEqual(final["body"]["steps"]["steps"][0]["toolName"], "nba_scoreboard")
+        self.assertEqual(sum(1 for e in lines if e["type"] == "response"), 1)
+        timing = [str(c) for c in log.call_args_list if "timing" in str(c)]
+        self.assertEqual(len(timing), 1)
+        self.assertIn("first_tool_ms=", timing[0])
+        self.assertIn("tools=1", timing[0])
+        self.assertNotIn(FOLLOW_UP, str(log.call_args_list))
+
+    async def test_progress_ends_with_the_failure_body_and_status(self):
+        self.engine_stdout = ENGINE_ERROR
+        status, lines = await self._progress({"prompt": FOLLOW_UP, "progress": PROGRESS})
+        self.assertEqual(status, 200)
+        self.assertEqual(lines[-1]["type"], "response")
+        self.assertEqual(lines[-1]["http_status"], 500)
+        self.assertEqual(lines[-1]["body"]["status"], False)
+        # The plain route still answers that failure with its own status.
+        status, body = await self._sync({"prompt": FOLLOW_UP})
+        self.assertEqual(status, 500)
+
+    async def test_progress_request_is_exact_and_advertised(self):
+        launches = len(self.launches)
+        for bad in ({"contract": "run-progress-v2"}, {"contract": "run-progress-v1", "x": 1}, "run-progress-v1", None):
+            status, body = await self._sync({"prompt": FOLLOW_UP, "progress": bad})
+            self.assertEqual((status, body.get("error")), (400, "invalid progress"))
+        self.assertEqual(len(self.launches), launches, "no subprocess may start for a refused request")
+        caps = await (await self.client.get("/api/capabilities", headers=AUTH)).json()
+        self.assertEqual(caps["progress_contract"], "run-progress-v1")
+
+    async def test_heartbeat_keeps_a_quiet_stream_open(self):
+        release = asyncio.Event()
+        real = relay_server._query_sync_result
+
+        async def slow(*args, **kwargs):
+            await release.wait()
+            return await real(*args, **kwargs)
+
+        with mock.patch.object(relay_server, "PROGRESS_HEARTBEAT_SECONDS", 0.01), \
+                mock.patch.object(relay_server, "_query_sync_result", slow):
+            response_task = asyncio.ensure_future(self._progress({"prompt": FOLLOW_UP, "progress": PROGRESS}))
+            await asyncio.sleep(0.08)
+            release.set()
+            status, lines = await response_task
+        self.assertGreaterEqual(sum(1 for e in lines if e["type"] == "heartbeat"), 2)
+        self.assertEqual(lines[-1]["type"], "response")
 
     # -- run steps -------------------------------------------------------
 
