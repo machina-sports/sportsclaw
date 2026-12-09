@@ -51,7 +51,7 @@ RUN python3 -c "import sys; assert sys.version_info >= (3, 10), f'Python too old
 # tool catalogs. Override with --build-arg SPORTS_SKILLS_VERSION=x.y.z.
 # The schema bootstrap below requires every default skill, so this must be a
 # release that ships them all: `mma` first appears in 0.42.0.
-ARG SPORTS_SKILLS_VERSION=0.42.0
+ARG SPORTS_SKILLS_VERSION=0.43.0
 # [all] brings every skill's own dependencies (FastF1, the nflverse readers, ...).
 # Without them the engine's start-up check finds F1 missing and tries a repair.
 RUN pip install --no-cache-dir "sports-skills[all]==${SPORTS_SKILLS_VERSION}" aiohttp
