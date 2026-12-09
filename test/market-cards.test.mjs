@@ -152,7 +152,7 @@ describe("market-card-v1 wire", () => {
   it("refuses anything outside the contract", () => {
     const cases = {
       "wrong contract": { ...CARD, contract: "market-card-v2" },
-      "another venue": { ...CARD, venue: "kalshi" },
+      "another venue": { ...CARD, venue: "novig" },
       "extra url": { ...CARD, url: "https://polymarket.com/event/x" },
       "missing readAt": (({ readAt, ...rest }) => rest)(CARD),
       "id with a slash": { ...CARD, id: "54/0123" },
@@ -222,7 +222,7 @@ describe("market-turn-v1 wire", () => {
       "cards with a bad checkedAt": { ...RESULT, checkedAt: "today" },
       "four cards": { ...RESULT, markets: [CARD, second, { ...CARD, id: "3" }, { ...CARD, id: "4" }] },
       "the same market twice": { ...RESULT, markets: [CARD, clone(CARD)] },
-      "an invalid card": { ...RESULT, markets: [{ ...CARD, venue: "kalshi" }] },
+      "an invalid card": { ...RESULT, markets: [{ ...CARD, venue: "novig" }] },
       "markets not a list": { ...RESULT, markets: CARD },
       "extra text": { ...RESULT, text: "x" },
     };
@@ -335,6 +335,85 @@ describe("what a Polymarket result says about whether a market exists", () => {
 // The collector
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Kalshi
+// ---------------------------------------------------------------------------
+
+/** One nested Kalshi market as the API returns it now (dollar strings), from sports-skills' UCL fixture. */
+const kalshiMarket = (over = {}) => ({
+  ticker: "KXUCLGAME-26OCT20PSGBAR-PSG",
+  event_ticker: "KXUCLGAME-26OCT20PSGBAR",
+  title: "PSG wins",
+  yes_sub_title: "PSG",
+  status: "active",
+  last_price_dollars: "0.4000",
+  yes_bid_dollars: "0.3900",
+  no_bid_dollars: "0.6000",
+  volume_fp: "125000.00",
+  occurrence_datetime: "2026-10-20T22:00:00Z",
+  ...over,
+});
+const KALSHI_CARD = Object.freeze({
+  contract: "market-card-v1",
+  venue: "kalshi",
+  id: "KXUCLGAME-26OCT20PSGBAR-PSG",
+  question: "PSG vs Barcelona: PSG wins",
+  slug: "kxuclgame-26oct20psgbar-psg",
+  eventSlug: "kxuclgame-26oct20psgbar",
+  status: "active",
+  outcomes: [{ name: "Yes", price: 0.4 }, { name: "No", price: 0.6 }],
+  volume: null,
+  liquidity: null,
+  gameStartTime: "2026-10-20T22:00:00Z",
+  readAt: READ_AT,
+});
+const kalshiEvent = (markets) => ({ event_ticker: "KXUCLGAME-26OCT20PSGBAR", series_ticker: "KXUCLGAME", title: "PSG vs Barcelona", markets });
+
+describe("reading Kalshi tool results", () => {
+  it("copies a market nested in get_event, with its event's title, as a Yes/No card", () => {
+    assert.deepEqual(wire.readKalshiResult(ok({ event: kalshiEvent([kalshiMarket()]), markets: [] }), READ_MS), [KALSHI_CARD]);
+  });
+
+  it("reads get_event's markets listed beside the event, and get_todays_events lists", () => {
+    assert.deepEqual(wire.readKalshiResult(ok({ event: kalshiEvent(undefined), markets: [kalshiMarket()] }), READ_MS), [KALSHI_CARD]);
+    assert.deepEqual(wire.readKalshiResult(ok({ events: [kalshiEvent([kalshiMarket()])], count: 1, sport: "ucl" }), READ_MS), [KALSHI_CARD]);
+  });
+
+  it("reads search_markets' compact records in cents, with event_title", () => {
+    const compact = { ticker: "KXUCLGAME-26OCT20PSGBAR-PSG", event_ticker: "KXUCLGAME-26OCT20PSGBAR", title: "PSG wins", subtitle: "", event_title: "PSG vs Barcelona", yes_bid: 39, no_bid: 60, last_price: 40, volume: 125000, status: "active" };
+    assert.deepEqual(wire.readKalshiResult(ok({ markets: [compact], count: 1 }), READ_MS), [{ ...KALSHI_CARD, gameStartTime: null }]);
+  });
+
+  it("does not repeat an event title the market title already has, and keeps a ticker with a dot", () => {
+    const [card] = wire.readKalshiResult(ok(kalshiMarket({ ticker: "KXHIGHNY-24DEC09-B45.5", event_ticker: "KXHIGHNY-24DEC09", title: "Will the high in NYC be 45-46?", event_title: "NYC high" })), READ_MS);
+    assert.equal(card.id, "KXHIGHNY-24DEC09-B45.5");
+    assert.equal(card.slug, "", "a ticker that is not a slug gives no slug");
+    assert.equal(card.question, "NYC high: Will the high in NYC be 45-46?");
+    const [same] = wire.readKalshiResult(ok(kalshiMarket({ title: "PSG vs Barcelona: PSG wins" })), READ_MS);
+    assert.equal(same.question, "PSG vs Barcelona: PSG wins");
+  });
+
+  it("maps Kalshi statuses and shows liquidity only from the dollar field", () => {
+    const read = (over) => wire.readKalshiResult(ok(kalshiMarket(over)), READ_MS)[0];
+    assert.equal(read({ status: "open" }).status, "active");
+    assert.equal(read({ status: "settled" }).status, "closed");
+    assert.equal(read({ status: "unopened" }).status, "inactive");
+    assert.equal(read({ status: "something-new" }), undefined);
+    assert.equal(read({ liquidity_dollars: "1520.50" }).liquidity, 1520.5);
+    assert.equal(read({ liquidity: 999 }).liquidity, null);
+  });
+
+  it("skips a market with no traded price, no title, or a price out of range", () => {
+    const none = (over) => assert.deepEqual(wire.readKalshiResult(ok(kalshiMarket(over)), READ_MS), [], JSON.stringify(over));
+    none({ last_price_dollars: "0.0000" });
+    none({ last_price_dollars: undefined, last_price: 0 });
+    none({ last_price_dollars: "1.5" });
+    none({ title: "", subtitle: undefined, yes_sub_title: "" });
+    assert.deepEqual(wire.readKalshiResult("not json", READ_MS), []);
+    assert.deepEqual(wire.readKalshiResult(JSON.stringify({ status: false, error: "x" }), READ_MS), []);
+  });
+});
+
 describe("market card collector", () => {
   const cite = (collector, ids) => collector.tool.execute({ market_ids: ids }, { toolCallId: "c", messages: [] }).then(JSON.parse);
 
@@ -352,6 +431,17 @@ describe("market card collector", () => {
     // The caller gets copies.
     collector.finish()[0].outcomes[0].price = 0.99;
     assert.deepEqual(collector.finish(), [CARD]);
+  });
+
+  it("shows Kalshi markets a kalshi tool returned, beside Polymarket ones", async () => {
+    const collector = wire.createMarketCardCollector();
+    collector.record("polymarket_get_market_details", ok(skillMarket()), READ_MS);
+    collector.record("kalshi_get_event", ok({ event: kalshiEvent([kalshiMarket()]), markets: [] }), READ_MS);
+    collector.record("polymarket_get_event", ok({ event: kalshiEvent([kalshiMarket({ ticker: "KX-OTHER" })]) }), READ_MS);
+    const reply = await cite(collector, ["KXUCLGAME-26OCT20PSGBAR-PSG", "540123", "KX-OTHER"]);
+    assert.deepEqual(reply.shown, ["KXUCLGAME-26OCT20PSGBAR-PSG", "540123"]);
+    assert.deepEqual(collector.finish(), [KALSHI_CARD, CARD]);
+    assert.equal(collector.checked().checkedAt, READ_AT, "the Polymarket check time is unchanged by Kalshi");
   });
 
   it("keeps the order cited, at most three, and lets a later call replace the choice", async () => {

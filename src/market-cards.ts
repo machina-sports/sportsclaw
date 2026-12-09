@@ -19,8 +19,11 @@
  * run received. `none_found` is given only when a listing came back empty and
  * nothing else the run read leaves room for doubt (see `readPolymarketResult`).
  *
+ * Two venues: Polymarket (`polymarket_*` tools) and Kalshi (`kalshi_*` tools,
+ * see `readKalshiResult`). `checkedAt` and `none_found` stay Polymarket only.
+ *
  * This module validates the wire and reads tool results. It never fetches,
- * stores, renders or talks to the network. Polymarket only, for now.
+ * stores, renders or talks to the network.
  */
 
 import { tool as defineToolRaw, jsonSchema, type Tool } from "ai";
@@ -37,7 +40,7 @@ export const MAX_MARKET_QUESTION_CHARS = 300;
 export const MAX_MARKET_OUTCOME_CHARS = 80;
 export const MIN_MARKET_OUTCOMES = 2;
 export const MAX_MARKET_OUTCOMES = 4;
-export const MARKET_VENUES = ["polymarket"] as const;
+export const MARKET_VENUES = ["polymarket", "kalshi"] as const;
 export const MARKET_STATUSES = ["active", "closed", "inactive"] as const;
 export const MARKET_REASON_CODES = ["denied", "none_found"] as const;
 
@@ -107,7 +110,8 @@ const CARD_KEYS = [
 const OUTCOME_KEYS = ["name", "price"] as const;
 
 const NONCE = /^[A-Za-z0-9_-]{16,64}$/;
-const MARKET_ID = /^[A-Za-z0-9_-]{1,64}$/;
+/** Polymarket ids are digits; Kalshi tickers are upper-case words joined by `-`, some with a `.` ("KXHIGHNY-24DEC09-B45.5"). */
+const MARKET_ID = /^[A-Za-z0-9_.-]{1,64}$/;
 const SLUG = /^[a-z0-9-]{0,200}$/;
 const READ_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
@@ -320,6 +324,131 @@ export function harvestPolymarketMarkets(content: string, readAtMs: number): Mar
 }
 
 // ---------------------------------------------------------------------------
+// Kalshi
+// ---------------------------------------------------------------------------
+
+/** Kalshi statuses, as the card's three. Anything else is not shown. */
+const KALSHI_STATUS: Record<string, MarketStatus> = {
+  active: "active", open: "active",
+  closed: "closed", settled: "closed", determined: "closed", finalized: "closed",
+  inactive: "inactive", paused: "inactive", unopened: "inactive", initialized: "inactive",
+};
+
+/**
+ * The Yes last-trade price of a Kalshi market as a fraction, or null. Kalshi moved from
+ * integer cents (`last_price: 40`) to dollar strings (`last_price_dollars: "0.4000"`);
+ * the dollar string wins when both are there. Zero is the source's "no trade yet", not a price.
+ */
+function kalshiYesPrice(node: Record<string, unknown>): number | null {
+  const dollars = node.last_price_dollars;
+  if (typeof dollars === "string" && /^\d+(\.\d+)?$/.test(dollars)) {
+    const v = Number(dollars);
+    return v > 0 && v <= 1 ? v : null;
+  }
+  const cents = node.last_price;
+  return typeof cents === "number" && Number.isFinite(cents) && cents > 0 && cents <= 100 ? cents / 100 : null;
+}
+
+/** A positive dollar amount from a Kalshi `*_dollars` string or number, or null. */
+function kalshiDollars(v: unknown): number | null {
+  if (typeof v === "string" && /^\d+(\.\d+)?$/.test(v)) return amount(Number(v));
+  return amount(v);
+}
+
+const cleanTitle = (v: unknown): string | null =>
+  typeof v === "string" && v.trim().length > 0 && !CONTROL.test(v) && !UNPAIRED.test(v) ? v.trim() : null;
+
+/**
+ * One Kalshi market as a card, or null. A Kalshi market is one binary contract,
+ * so a card has two outcomes: Yes at the last trade price, and No at one minus
+ * it (Kalshi's own "chance" is that last price). The question is the market's
+ * title, after its event's title when the result carries one ("PSG vs
+ * Barcelona: PSG wins"). Volume is in contracts, not dollars, so it is never
+ * shown; liquidity is shown only from Kalshi's dollar field. The game time is
+ * Kalshi's `occurrence_datetime` when present.
+ */
+function kalshiCardFrom(node: Record<string, unknown>, eventTitle: string | null, eventTicker: string | null, readAt: string): MarketCard | null {
+  const ticker = node.ticker;
+  if (typeof ticker !== "string" || !MARKET_ID.test(ticker)) return null;
+  const yes = kalshiYesPrice(node);
+  if (yes === null) return null;
+  const title = cleanTitle(node.title) ?? cleanTitle(node.subtitle) ?? cleanTitle(node.yes_sub_title);
+  if (!title) return null;
+  const event = cleanTitle(node.event_title) ?? eventTitle;
+  const question = event && !title.toLowerCase().includes(event.toLowerCase()) ? `${event}: ${title}` : title;
+  const status = typeof node.status === "string" ? KALSHI_STATUS[node.status.toLowerCase()] : undefined;
+  if (!status) return null;
+  const evTicker = typeof node.event_ticker === "string" && node.event_ticker.length > 0 ? node.event_ticker : eventTicker;
+  const eventSlug = evTicker && SLUG.test(evTicker.toLowerCase()) ? evTicker.toLowerCase() : null;
+  const occurs = node.occurrence_datetime;
+  return parseMarketCard({
+    contract: MARKET_CARD_CONTRACT,
+    venue: "kalshi",
+    id: ticker,
+    question,
+    slug: SLUG.test(ticker.toLowerCase()) ? ticker.toLowerCase() : "",
+    eventSlug,
+    status,
+    // Rounded to the 4 decimals Kalshi quotes in, so 1 - 0.4 is 0.6, not 0.6000000000000001.
+    outcomes: [{ name: "Yes", price: yes }, { name: "No", price: Math.round((1 - yes) * 10_000) / 10_000 }],
+    volume: null,
+    liquidity: kalshiDollars(node.liquidity_dollars),
+    gameStartTime: typeof occurs === "string" && occurs.length > 0 && occurs.length <= 40 && !CONTROL.test(occurs) && !UNPAIRED.test(occurs) && !occurs.startsWith("0001-")
+      ? occurs
+      : null,
+    readAt,
+  });
+}
+
+/**
+ * Every complete market in one sports-skills Kalshi tool result, as cards:
+ * `search_markets` (compact records), `get_market`, `get_markets`, `get_event`
+ * and `get_todays_events` (events with nested markets). A market without a
+ * traded price, a title or a known status is skipped. Never throws.
+ */
+export function readKalshiResult(content: string, readAtMs: number): MarketCard[] {
+  if (!Number.isFinite(readAtMs)) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    return [];
+  }
+  if (isPlain(parsed) && parsed.status === false) return [];
+  const readAt = new Date(readAtMs).toISOString();
+  const found = new Map<string, MarketCard>();
+  let visited = 0;
+  const walk = (node: unknown, eventTitle: string | null, eventTicker: string | null, depth: number): void => {
+    if (depth > MAX_WALK_DEPTH || ++visited > MAX_WALK_NODES) return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, eventTitle, eventTicker, depth + 1);
+      return;
+    }
+    if (!isPlain(node)) return;
+    if (typeof node.ticker === "string" && (Object.hasOwn(node, "last_price") || Object.hasOwn(node, "last_price_dollars"))) {
+      const card = kalshiCardFrom(node, eventTitle, eventTicker, readAt);
+      if (card) found.set(card.id, card);
+      return;
+    }
+    // An event: its title and ticker name the markets nested in it (or listed beside it, as get_event does).
+    const isEvent = typeof node.event_ticker === "string" && !Object.hasOwn(node, "ticker");
+    const title = isEvent ? cleanTitle(node.title) ?? eventTitle : eventTitle;
+    const ticker = isEvent ? (node.event_ticker as string) : eventTicker;
+    // get_event returns { event, markets } side by side: read the event first so its markets get its title.
+    const event = isPlain(node.event) && typeof node.event.event_ticker === "string" ? node.event : null;
+    const outerTitle = event ? cleanTitle(event.title) ?? title : title;
+    const outerTicker = event ? (event.event_ticker as string) : ticker;
+    for (const [key, value] of Object.entries(node)) {
+      if (value === null || typeof value !== "object") continue;
+      if (key === "event") walk(value, title, ticker, depth + 1);
+      else walk(value, outerTitle, outerTicker, depth + 1);
+    }
+  };
+  walk(parsed, null, null, 0);
+  return [...found.values()];
+}
+
+// ---------------------------------------------------------------------------
 // Collector
 // ---------------------------------------------------------------------------
 
@@ -356,13 +485,13 @@ const CITE_SCHEMA = {
       minItems: 1,
       maxItems: MAX_MARKET_CARDS,
       items: { type: "string", minLength: 1, maxLength: 64 },
-      description: "Ids of Polymarket markets you fetched in this turn, most relevant first.",
+      description: "Ids of Polymarket markets or Kalshi market tickers you fetched in this turn, most relevant first.",
     },
   },
 } as const;
 
 export const MARKET_TOOL_DESCRIPTION =
-  `Show up to ${MAX_MARKET_CARDS} Polymarket markets beside your answer as cards. Pass only the ids of markets a polymarket tool returned in this turn. ` +
+  `Show up to ${MAX_MARKET_CARDS} prediction markets (Polymarket or Kalshi) beside your answer as cards. Pass only the ids of markets a polymarket tool returned, or the tickers of markets a kalshi tool returned, in this turn. ` +
   "The card's question, prices, volume and read time are copied from that tool result by the app, not from you: you choose the markets, nothing else. " +
   "Calling it again replaces the earlier choice.";
 
@@ -372,8 +501,9 @@ export function marketPromptSection(): string {
     "",
     "",
     "## Market cards",
-    `When your answer is about specific Polymarket markets you fetched in this turn, call \`${MARKET_OUTPUT_TOOL_NAME}\` once with their ids (at most ${MAX_MARKET_CARDS}, most relevant first) before you write the answer.`,
+    `When your answer is about specific Polymarket or Kalshi markets you fetched in this turn, call \`${MARKET_OUTPUT_TOOL_NAME}\` once with their ids (at most ${MAX_MARKET_CARDS}, most relevant first) before you write the answer.`,
     "The app draws each card from the tool result itself, so the card is extra to your answer, not a replacement: still state every number with its source and read time in the text.",
+    "When both venues list the same game, you may show one card from each.",
     "Do not call it for markets you did not fetch, and do not mention the tool or the cards in your answer.",
   ].join("\n");
 }
@@ -385,6 +515,13 @@ export function createMarketCardCollector(): MarketCardCollector {
   let sawEmptyListing = false;
   let sawMarket = false;
   let sawUnclear = false;
+
+  const remember = (card: MarketCard): void => {
+    if (!read.has(card.id) && read.size >= MAX_REMEMBERED_MARKETS) return;
+    // A market read under an event keeps that event's slug when a later read does not know it.
+    const prior = read.get(card.id);
+    read.set(card.id, card.eventSlug === null && prior?.eventSlug ? { ...card, eventSlug: prior.eventSlug } : card);
+  };
 
   const tool = defineTool({
     description: MARKET_TOOL_DESCRIPTION,
@@ -405,6 +542,10 @@ export function createMarketCardCollector(): MarketCardCollector {
   return {
     tool,
     record: (toolName, content, receivedAtMs) => {
+      if (toolName.startsWith("kalshi_")) {
+        for (const card of readKalshiResult(content, receivedAtMs)) remember(card);
+        return;
+      }
       if (!toolName.startsWith("polymarket_")) return;
       const result = readPolymarketResult(content, receivedAtMs);
       if (result.kind === "markets") sawMarket = true;
@@ -412,12 +553,7 @@ export function createMarketCardCollector(): MarketCardCollector {
       else sawUnclear = true;
       // An error result is not a check; the latest receipt time wins (a cache hit carries its original time).
       if (result.kind !== "error" && (checkedAtMs === null || receivedAtMs > checkedAtMs)) checkedAtMs = receivedAtMs;
-      for (const card of result.cards) {
-        if (!read.has(card.id) && read.size >= MAX_REMEMBERED_MARKETS) continue;
-        // A market read under an event keeps that event's slug when a later read does not know it.
-        const prior = read.get(card.id);
-        read.set(card.id, card.eventSlug === null && prior?.eventSlug ? { ...card, eventSlug: prior.eventSlug } : card);
-      }
+      for (const card of result.cards) remember(card);
     },
     reset: () => {
       selected = [];
