@@ -35,7 +35,7 @@ const relayServerPath = join(repoRoot, "docker/relay/relay_server.py");
 const entrypointPath = join(repoRoot, "docker/relay/entrypoint.sh");
 const schemaSourcePath = join(repoRoot, "src/schema.ts");
 
-const EXPECTED_SPORTS_SKILLS_VERSION = "0.42.0";
+const EXPECTED_SPORTS_SKILLS_VERSION = "0.43.0";
 
 let dockerfile;
 /** Non-comment, non-blank Dockerfile lines with line continuations joined. */
