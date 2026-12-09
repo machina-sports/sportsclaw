@@ -68,3 +68,15 @@ the outcome. Progress lines are `{"type": "progress", "stage", "at_ms"}` with `s
 `tool`, `skill`, `ms`, `ok`) and `writing`. `at_ms` counts from the relay's spawn of the run. They
 carry no prompt, tool input or output, error text, agent or model name. Every sync run also logs one
 `sync: timing` line with the same stage times and its tool count, so slow answers can be measured.
+
+`progress: {"contract": "run-progress-v2"}` is v1 plus the answer text as the model writes it.
+Capabilities list every accepted version in `progress_contracts` (`progress_contract` stays `v1`).
+The relay runs the engine with `--stream-text`, and the stream gains
+`{"type": "text", "step", "delta"}` lines (coalesced by the engine to about one every 60 ms) and
+`{"type": "text_reset"}` lines. `step` counts model calls in the tool loop from 0: text from a step
+that ended in tool calls is a preamble, so a line with a new `step` starts a new draft, and
+`text_reset` (a retried model call) clears it. The draft is a preview only: evidence and fact-check
+passes may still rewrite the answer, so the `response` line's body is always the answer to keep.
+Text lines go to the caller only; the timing log adds `first_text_ms` and `text_chars`, never text.
+The engine side is `RunOptions.streamText` (`text_delta` and `text_reset` progress events), or
+`sportsclaw --json --stream-text` from the CLI.

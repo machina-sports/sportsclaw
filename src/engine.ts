@@ -17,7 +17,8 @@ import {
   type ToolSet,
 } from "ai";
 
-import { generate } from "./inference/run.js";
+import { generate, streamWithText } from "./inference/run.js";
+import { createTextDeltaEmitter } from "./text-delta-emitter.js";
 import { DECISION_LIMITS } from "./decision-client.js";
 import {
   ANSWER_CHECK_SYSTEM,
@@ -5901,6 +5902,14 @@ export class sportsclawEngine {
 
     let stepCount = 0;
     const emitProgress = options?.onProgress;
+    // Opt-in answer streaming: the main pass runs through streamText and its
+    // text goes to onProgress as coalesced text_delta events.
+    const textStream = options?.streamText && emitProgress ? createTextDeltaEmitter(emitProgress) : undefined;
+    // Only text, steps, response and totalUsage of the result are read below,
+    // and streamWithText resolves to those same fields.
+    const mainCall: typeof generate = textStream
+      ? (((ctx: Parameters<typeof generate>[0], params: unknown) => streamWithText(ctx, params as never, (step, delta) => textStream.push(step, delta))) as unknown as typeof generate)
+      : generate;
     const legacyUpdate = options?.onSpinnerUpdate;
     const failedExternalTools = new Map<string, { toolName: string; skillName?: string }>();
     const succeededExternalTools = new Map<string, { toolName: string; skillName?: string }>();
@@ -6587,7 +6596,7 @@ export class sportsclawEngine {
       }
     };
     const callLLM = (messagesOverride?: Message[]) =>
-      generate({ purpose: "chat" }, {
+      mainCall({ purpose: "chat" }, {
         model: this.mainModel,
         ...this.samplingOptions(),
         // Composed fresh on each call so per-turn context (user prompt,
@@ -6657,7 +6666,9 @@ export class sportsclawEngine {
         // A retried call regenerates the answer: nothing from a failed attempt is kept.
         artifact?.collector.reset();
         market?.collector.reset();
+        textStream?.reset();
         result = await callLLM();
+        textStream?.flush();
         break;
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -6718,7 +6729,9 @@ export class sportsclawEngine {
         },
       ];
       try {
+        textStream?.reset();
         const recovered = await callLLM(recoveryMessages);
+        textStream?.flush();
         if (
           recovered.text?.trim() ||
           this.hasAnyStepText(recovered.steps) ||

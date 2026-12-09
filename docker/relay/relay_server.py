@@ -273,8 +273,9 @@ def query_guard(handler):
                     raise ValueError("market requires history_mode caller with history")
                 if parse_market_turn_input(body["market"]) is None:
                     raise ValueError("invalid market")
-            if "progress" in body and body["progress"] != {"contract": RUN_PROGRESS_CONTRACT}:
-                # Opt-in run-progress-v1: the sync route answers as NDJSON progress, then its usual body.
+            if "progress" in body and _progress_contract(body) is None:
+                # Opt-in run-progress-v1/v2: the sync route answers as NDJSON progress, then its usual body.
+                # v2 adds the answer text as the model writes it.
                 raise ValueError("invalid progress")
             if "steps" in body and body["steps"] != {"contract": RUN_STEPS_CONTRACT}:
                 # Opt-in run-steps-v1: the relay lists the run's finished tool calls itself.
@@ -342,7 +343,9 @@ async def capabilities(request):
             **({"artifact_contract": ARTIFACT_TURN_CONTRACT} if artifacts_enabled() else {}),
             **({"market_contract": MARKET_TURN_CONTRACT} if market_cards_enabled() else {}),
             "steps_contract": RUN_STEPS_CONTRACT,
+            # The oldest contract stays here for callers that read one value; the list has every version.
             "progress_contract": RUN_PROGRESS_CONTRACT,
+            "progress_contracts": list(RUN_PROGRESS_CONTRACTS),
         })
     except Exception:
         return web.json_response({"status": False, "error": "capability discovery unavailable"}, status=503)
@@ -695,7 +698,7 @@ async def query_sync(request: web.Request) -> web.Response:
     except Exception as error:
         return _agent_error_response(error)
 
-    if body.get("progress") != {"contract": RUN_PROGRESS_CONTRACT}:
+    if "progress" not in body:
         payload, status = await _query_sync_result(body, user_id, timeout)
         return web.json_response(payload, status=status)
     return await _progress_response(request, body, user_id, timeout)
@@ -706,7 +709,10 @@ async def _query_sync_result(body: dict, user_id: str, timeout: int, on_progress
     prompt = body["prompt"]
     started_at = time.monotonic()
     cmd = _build_cmd(body)
-    watch = RunWatch(started_at, on_progress)
+    stream_text = on_progress is not None and _progress_contract(body) == RUN_PROGRESS_TEXT_CONTRACT
+    if stream_text:
+        cmd.append("--stream-text")
+    watch = RunWatch(started_at, on_progress, text=stream_text)
     env = _build_env(body)
     stdin = _build_stdin(body)
     # Validated by query_guard. Its request text, context and answer stay out of logs.
@@ -765,6 +771,9 @@ async def _query_sync_result(body: dict, user_id: str, timeout: int, on_progress
                     step = _run_step(event)
                     if step is not None:
                         steps.append(step)
+                elif etype in ("text_delta", "text_reset"):
+                    # Streamed answer text: already passed on as progress, never logged.
+                    continue
                 elif etype == "image":
                     images.append({
                         "data": event.get("data", ""),
@@ -1140,6 +1149,22 @@ def _run_step(event: dict) -> dict | None:
 
 
 RUN_PROGRESS_CONTRACT = "run-progress-v1"
+# v2 = v1 plus {"type": "text", "step", "delta"} and {"type": "text_reset"} lines: the answer as the
+# model writes it. The response line stays the authoritative answer (later passes may rewrite it).
+RUN_PROGRESS_TEXT_CONTRACT = "run-progress-v2"
+RUN_PROGRESS_CONTRACTS = (RUN_PROGRESS_CONTRACT, RUN_PROGRESS_TEXT_CONTRACT)
+# Bounds on what one text line may carry; the engine coalesces to ~60 ms so real deltas are small.
+MAX_TEXT_DELTA_CHARS = 16_384
+MAX_TEXT_STEP = 1_000
+
+
+def _progress_contract(body: dict) -> str | None:
+    """The requested progress contract, or None when the request's progress field is not exactly one."""
+    progress = body.get("progress")
+    if isinstance(progress, dict) and len(progress) == 1 and progress.get("contract") in RUN_PROGRESS_CONTRACTS:
+        return progress["contract"]
+    return None
+
 # A progress stream writes a heartbeat line at least this often, so proxies keep it open.
 PROGRESS_HEARTBEAT_SECONDS = 10
 # Phase labels are the engine's own text (agent and model names): only these known stages are passed on.
@@ -1151,15 +1176,19 @@ class RunWatch:
 
     Progress carries a stage, a tool's name and skill, its duration and whether it
     succeeded: never a prompt, a tool input or output, an error text or a phase
-    label (those name agents and models).
+    label (those name agents and models). With `text` (run-progress-v2) it also
+    passes on the answer text as the model writes it; that text goes to the
+    caller only, never to the log (the timing line counts characters).
     """
 
-    def __init__(self, started_at: float, on_progress=None):
+    def __init__(self, started_at: float, on_progress=None, text: bool = False):
         self.started_at = started_at
         self.on_progress = on_progress
+        self.text = text
         self.marks: dict[str, int] = {}
         self.tools = 0
         self.tool_ms = 0
+        self.text_chars = 0
 
     def _ms(self) -> int:
         return int((time.monotonic() - self.started_at) * 1000)
@@ -1208,19 +1237,32 @@ class RunWatch:
         if etype == "synthesizing":
             self._mark("writing", at)
             return {"type": "progress", "stage": "writing", "at_ms": at}
+        if etype == "text_delta" and self.text:
+            step, delta = event.get("step"), event.get("delta")
+            if (not isinstance(step, int) or isinstance(step, bool) or not 0 <= step <= MAX_TEXT_STEP
+                    or not isinstance(delta, str) or not delta or len(delta) > MAX_TEXT_DELTA_CHARS):
+                return None
+            self._mark("first_text", at)
+            self.text_chars += len(delta)
+            return {"type": "text", "step": step, "delta": delta}
+        if etype == "text_reset" and self.text:
+            return {"type": "text_reset"}
         if etype == "result":
             self._mark("result", at)
         return None
 
     def summary(self, elapsed_ms: int) -> str:
         marks = " ".join(f"{name}_ms={self.marks[name]}" for name in
-                         ("start", "memory", "routing", "thinking", "first_tool", "writing", "result") if name in self.marks)
-        return f"{marks} tools={self.tools} tool_ms={self.tool_ms} total_ms={elapsed_ms}".strip()
+                         ("start", "memory", "routing", "thinking", "first_tool", "writing", "first_text", "result")
+                         if name in self.marks)
+        text = f" text_chars={self.text_chars}" if self.text else ""
+        return f"{marks} tools={self.tools} tool_ms={self.tool_ms}{text} total_ms={elapsed_ms}".strip()
 
 
 async def _progress_response(request: web.Request, body: dict, user_id: str, timeout: int) -> web.StreamResponse:
-    """`run-progress-v1`: the same sync run, as NDJSON. Progress lines while it runs, then exactly
-    one `{"type": "response", "http_status", "body"}` line holding what the plain sync route returns.
+    """`run-progress-v1`/`v2`: the same sync run, as NDJSON. Progress lines (and with v2 text lines)
+    while it runs, then exactly one `{"type": "response", "http_status", "body"}` line holding what
+    the plain sync route returns.
 
     A caller that loses the stream before the response line knows nothing about the outcome.
     """
