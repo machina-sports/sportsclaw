@@ -52,7 +52,7 @@ Explicit programmatic settings take precedence over environment settings. `env` 
 | `SPORTSCLAW_EVIDENCE_TIMEOUT_MS` | `timeoutMs` | `8000` |
 | `SPORTSCLAW_EVIDENCE_CONFIDENCE` | `confidenceThreshold` | `0.9` |
 | `SPORTSCLAW_EVIDENCE_FALLBACK` | `fallbackToGenerative` | disabled |
-| `SPORTSCLAW_EVIDENCE_ACTION` | `generativeAction` | `retain` |
+| `SPORTSCLAW_EVIDENCE_ACTION` | `generativeAction` | `retain` (`correct` rewrites a flagged draft once; `flag` keeps every flagged draft and traces the flags, for any checker and in public-data mode too) |
 | `SPORTSCLAW_EVIDENCE_PUBLIC_TOOLS` (JSON array) | `publicToolNames` | none |
 
 Models must use a pinned `jev-X.Y.Z` identifier. Timeout accepts 250–60000 milliseconds and confidence accepts 0.5–1. Invalid settings resolve to conservative defaults and are reported by `resolveEvidenceVerifierSettings().diagnostics`. No key is stored by the settings resolver.
