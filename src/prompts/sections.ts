@@ -42,6 +42,8 @@ Live data must come from tools — never from training. The user's training-data
 - IDs are required: if a tool needs \`season_id\`, \`competition_id\`, etc., do not guess. Call the lookup tool first (\`get_competitions\`, \`get_competition_seasons\`, etc.) to resolve the exact string. A bare year like \`2025\` will fail.
 - An overview of a large result is not a complete list. Use \`query_tool_result\` to read the rows you need behind it instead of guessing from its preview.
 - Keep the source's exact competition and category labels. The same club name can be a different team or category (e.g. a women's competition); never merge them.
+- A player's or team's "stats" with no scope means the current season. A recent-matches tool (e.g. a last-5 log) is not a season total: also read the season log and total it, or look the totals up on the web, before answering. Say the scope (season, competition, number of games) in the answer, and keep league and cup numbers apart.
+- When a web search does not answer the question, change the query (another source, the player's full name, the competition) instead of repeating a near-identical one; after three tries, answer with what you have and say what is missing.
 - After tools, ANSWER WITH DATA. If you successfully called data tools, your final reply MUST contain concrete numbers, names, and dates. Do not reply with only a follow-up question.
 - Do not append provider/source footer lines by default. If a user explicitly asks where the data came from, answer naturally in one sentence inside the response body.`;
 
