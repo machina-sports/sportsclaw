@@ -657,6 +657,25 @@ class HostedHistoryRelayTest(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.01)
         self.assertEqual(self.launches[0]["cmd"][2:], ["mcp", "warm"])
 
+    async def test_markets_cache_is_warmed_per_sport_when_enabled(self):
+        await self.client.close()
+        with mock.patch.object(relay_server, "MARKETS_WARM_SECONDS", 3600), \
+                mock.patch.object(relay_server, "MARKETS_WARM_SPORTS", ["nba", "nfl"]):
+            self.client = TestClient(TestServer(relay_server.create_app()))
+            await self.client.start_server()
+            for _ in range(50):
+                if len(self.launches) >= 2:
+                    break
+                await asyncio.sleep(0.01)
+        self.assertEqual(
+            [launch["cmd"][1:] for launch in self.launches[:2]],
+            [["-m", "sports_skills", "markets", "get_todays_markets", "--sport=nba"],
+             ["-m", "sports_skills", "markets", "get_todays_markets", "--sport=nfl"]],
+        )
+
+    def test_markets_warm_is_off_by_default(self):
+        self.assertEqual(relay_server.MARKETS_WARM_SECONDS, 0)
+
     async def test_capabilities_advertise_caller_history_contract_and_limits(self):
         response = await self.client.get("/api/capabilities", headers=AUTH)
         self.assertEqual(response.status, 200, await response.text())
