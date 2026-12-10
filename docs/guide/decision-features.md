@@ -33,7 +33,7 @@ Values are lowercase and matched exactly: `Gemini` turns the feature off.
 | Alert worthiness | Whether a score event is worth interrupting a fan for | Public game data: sport, teams, score, event type, clock text | `shadow`, `gate` |
 | Watch decisions | Which alert candidate matches a "ping me if ..." request | The request text, its locale, the candidate labels | on / off |
 | Slip decisions | Which legs a requested slip change applies to | Short descriptions of the current and extracted legs | on / off |
-| Turn triage | Several yes/no facts about a turn (betting, live game, follow-up, wants a visual ...) | The message and up to three earlier user messages | `shadow` only |
+| Turn triage | Several yes/no facts about a turn (betting, live game, follow-up, wants a visual, quick lookup ...) | The message and up to three earlier user messages | `shadow`, or `lanes`: a confident quick lookup answers with `SPORTSCLAW_QUICK_THINKING_BUDGET` (default 1024) thinking tokens |
 | Image triage | What an attached image is (bet slip, scoreboard, standings ...) and its sport | The image | `shadow` only, Gemini only |
 | Skill routing | Which sport skills a request needs | The request text and the skill list | on / off |
 | Evidence verifier | Whether the answer's claims are supported by the tool output | The draft, the question and the tool output | on / off |

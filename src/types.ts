@@ -607,7 +607,9 @@ export interface EvidenceVerifierConfig {
   /**
    * Deployment-owned action when the generative checker flags a draft.
    * "retain" (default) keeps the draft and traces the flags; "correct" opts in
-   * to one correction plus the bounded recheck. Invalid values refuse.
+   * to one correction plus the bounded recheck. "flag" keeps the draft and
+   * traces the flags for every checker, a decision verifier included, so no
+   * flagged answer is rewritten. Invalid values refuse.
    */
   generativeAction?: EvidenceGenerativeAction;
   /**
@@ -623,7 +625,7 @@ export interface EvidenceVerifierConfig {
   env?: Record<string, string | undefined>;
 }
 
-export type EvidenceGenerativeAction = "retain" | "correct";
+export type EvidenceGenerativeAction = "retain" | "correct" | "flag";
 
 /** Validated settings produced by resolveEvidenceVerifierSettings(). */
 export interface ResolvedEvidenceVerifierSettings {
