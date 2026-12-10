@@ -164,7 +164,15 @@ export interface RunTrace {
   /** What the evidence check did to the answer. Absent when it did not run. */
   verification?: { outcome: VerificationOutcome; draftBeforeCorrection?: string; flaggedClaims?: string[] };
   /** Deterministic number grounding (sportsclawConfig.groundingCheck). Absent when it is off. */
-  numberGrounding?: { action: "flag" | "withhold"; unsupported: string[]; draft?: string };
+  numberGrounding?: {
+    action: "flag" | "correct" | "withhold";
+    unsupported: string[];
+    draft?: string;
+    /** "correct": whether the rewrite replaced the draft, what it still could not ground, and how long it took. */
+    corrected?: boolean;
+    remaining?: string[];
+    latencyMs?: number;
+  };
   /**
    * Set when code wrote data from the turn's tool results into the answer (sportsclawConfig.answerFrom).
    * `facts` is what code wrote; `draft` is the model's answer when the data replaced it, and `unsupported`
@@ -252,7 +260,9 @@ export interface RunManifest {
     pass_tokens: Record<string, number> | null;
     verification: { outcome: VerificationOutcome; draft_before_correction: string | null; flagged_claims: string[] | null } | null;
     /** The deterministic number check's result, when it found numbers no source contains. */
-    number_grounding: { action: "flag" | "withhold"; unsupported: string[]; draft: string | null } | null;
+    number_grounding: {
+      action: "flag" | "correct" | "withhold"; unsupported: string[]; draft: string | null; corrected?: boolean; remaining?: string[];
+    } | null;
     /** What code wrote into the answer from the tool data, and the model's draft when the data replaced it. */
     data_answer: { tools: string[]; facts: string; draft: string | null; unsupported: string[] | null } | null;
     /** Media story steps in call order (null when the run had no media tools). */
@@ -337,7 +347,11 @@ export function buildRunManifest(input: BuildRunManifestInput): RunManifest {
               }
             : null,
           number_grounding: trace.numberGrounding
-            ? { action: trace.numberGrounding.action, unsupported: [...trace.numberGrounding.unsupported], draft: trace.numberGrounding.draft ?? null }
+            ? {
+                action: trace.numberGrounding.action, unsupported: [...trace.numberGrounding.unsupported], draft: trace.numberGrounding.draft ?? null,
+                ...(trace.numberGrounding.corrected !== undefined ? { corrected: trace.numberGrounding.corrected } : {}),
+                ...(trace.numberGrounding.remaining ? { remaining: [...trace.numberGrounding.remaining] } : {}),
+              }
             : null,
           data_answer: trace.dataAnswer
             ? {

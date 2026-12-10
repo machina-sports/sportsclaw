@@ -66,6 +66,8 @@ import {
   type SkillRoutingMeta,
   type SamplingConfig,
   type ToolProgressEvent,
+  type GroundingCheck,
+  GROUNDING_CHECKS,
 } from "./types.js";
 import {
   NO_FALLBACK_REASONS,
@@ -121,7 +123,7 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { sanitizeInput, logSecurityEvent, INJECTION_REFUSAL_TEXT } from "./security.js";
 import { validateHostContext, formatHostContext } from "./host-context.js";
-import { unsupportedNumbers, numbersOfUnnamedPeople, dateSources, timeSources } from "./number-grounding.js";
+import { unsupportedNumbers, unsupportedScorelines, numbersOfUnnamedPeople, dateSources, timeSources } from "./number-grounding.js";
 import { resolveNativeRoleEndpoint, validateModelRoleRouterConfig } from "./inference/model-role-router.js";
 import { dataAnswer } from "./data-answer.js";
 import { validateMedia, registerMedia, releaseMedia } from "./media-input.js";
@@ -1072,6 +1074,8 @@ export function isTruncatedEvidence(snippet: string): boolean {
  * 24k head + tail per source was the largest share of routed tokens.
  */
 const VERIFICATION_EVIDENCE_CHARS = 8_000;
+/** A grounding correction ends after this long, and the draft stands. */
+const GROUNDING_CORRECTION_TIMEOUT_MS = 20_000;
 
 const CLAIM_STOP_WORDS = new Set(["FINAL", "UNKNOWN"]);
 
@@ -1575,7 +1579,7 @@ export class sportsclawEngine {
       selectedSkills: args.selectedSkills ?? [],
       queryIntent: args.queryIntent,
       recentContext: args.recentContext,
-      groundingCheck: this.config.groundingCheck ?? "off",
+      groundingCheck: this.groundingMode(),
     };
 
     return composeSystemPrompt(ctx);
@@ -7284,7 +7288,9 @@ export class sportsclawEngine {
     const { memory, options, sanitizedPrompt, sessionId, analyticsSessionId, analyticsStartTime } = params;
     let { responseText } = params;
     // --- Answer from data, then number grounding (both opt-in): before memory and session keep the answer ---
-    const grounded = this.applyNumberGrounding(this.applyDataAnswer(responseText, sanitizedPrompt, options?.history), sanitizedPrompt, options?.history);
+    const grounded = await this.applyNumberGrounding(
+      this.applyDataAnswer(responseText, sanitizedPrompt, options?.history), sanitizedPrompt, options?.history, options?.abortSignal,
+    );
     if (grounded !== responseText) {
       // The replaced draft must not survive in the transcript the next turn sees.
       for (const msg of [...this.messages].reverse()) {
@@ -7399,25 +7405,114 @@ export class sportsclawEngine {
     ];
   }
 
-  /** Numbers no evidence contains, then numbers said of someone the looked-up data never names. */
+  /**
+   * Numbers no evidence contains, then scorelines whose two numbers no source holds together, then
+   * numbers said of someone the looked-up data never names.
+   */
   private unsupportedInAnswer(text: string, userPrompt: string, callerHistory?: ReadonlyArray<{ content: string }>): string[] {
-    const absent = unsupportedNumbers(text, this.groundingSources(userPrompt, callerHistory), timeSources(this.runTimeZone()));
+    const sources = this.groundingSources(userPrompt, callerHistory);
+    const absent = unsupportedNumbers(text, sources, timeSources(this.runTimeZone()));
+    const apart = unsupportedScorelines(text, sources);
     const data = [...(this._hostContext ?? []).map((b) => b.content), ...this.turnToolResults().map((r) => r.output)];
-    return [...absent, ...numbersOfUnnamedPeople(text, data).filter((n) => !absent.includes(n))];
+    return [...absent, ...apart, ...numbersOfUnnamedPeople(text, data).filter((n) => !absent.includes(n))];
+  }
+
+  /** sportsclawConfig.groundingCheck; where it is "off" or unset, SPORTSCLAW_GROUNDING_CHECK; else "off". */
+  private groundingMode(): GroundingCheck {
+    const configured = this.config.groundingCheck ?? "off";
+    if (configured !== "off") return configured;
+    const env = (process.env.SPORTSCLAW_GROUNDING_CHECK ?? "").trim().toLowerCase();
+    return (GROUNDING_CHECKS as readonly string[]).includes(env) ? env as GroundingCheck : "off";
   }
 
   /** sportsclawConfig.groundingCheck: numbers in the answer must come from this turn's evidence. */
-  private applyNumberGrounding(text: string, userPrompt: string, callerHistory?: ReadonlyArray<{ content: string }>): string {
-    const action = this.config.groundingCheck ?? "off";
+  private async applyNumberGrounding(
+    text: string, userPrompt: string, callerHistory?: ReadonlyArray<{ content: string }>, abortSignal?: AbortSignal,
+  ): Promise<string> {
+    const action = this.groundingMode();
     if (action === "off" || this._engineReply || text === VERIFY_UNAVAILABLE) return text;
     const unsupported = this.unsupportedInAnswer(text, userPrompt, callerHistory);
     if (unsupported.length === 0) return text;
+    if (this.config.verbose) console.error(`[sportsclaw] number grounding: unsupported ${unsupported.join(", ")}`);
+    if (action === "correct") return this.correctUngroundedNumbers(text, unsupported, userPrompt, callerHistory, abortSignal);
     const withhold = action === "withhold";
     if (this._lastRunTrace) {
       this._lastRunTrace.numberGrounding = { action, unsupported, ...(withhold ? { draft: text } : {}) };
     }
-    if (this.config.verbose) console.error(`[sportsclaw] number grounding: unsupported ${unsupported.join(", ")}`);
     return withhold ? VERIFY_UNAVAILABLE : text;
+  }
+
+  /**
+   * groundingCheck "correct": one rewrite on the main model against this turn's data, told which
+   * numbers no source holds. The rewrite stands only when it says fewer unsupported things and none
+   * new; otherwise the draft stands (as under "flag"). Either way the trace keeps both.
+   */
+  private async correctUngroundedNumbers(
+    text: string, unsupported: string[], userPrompt: string,
+    callerHistory: ReadonlyArray<{ content: string }> | undefined, abortSignal: AbortSignal | undefined,
+  ): Promise<string> {
+    const startedAt = Date.now();
+    let corrected: string | undefined;
+    let remaining = unsupported;
+    if (!abortSignal?.aborted) {
+      try {
+        const signal = abortSignal
+          ? AbortSignal.any([abortSignal, AbortSignal.timeout(GROUNDING_CORRECTION_TIMEOUT_MS)])
+          : AbortSignal.timeout(GROUNDING_CORRECTION_TIMEOUT_MS);
+        const out = await this.correctAgainstEvidence({
+          userPrompt, draft: text,
+          serializedToolOutputs: this.groundingEvidence(text, unsupported),
+          discrepancies: unsupported.map((claim) => ({
+            claim,
+            evidence: claim.includes("-")
+              ? "No source has these two numbers together as one result: the scoreline is not in the data."
+              : "No tool result, host data, question or earlier message this turn contains this number.",
+            severity: "high",
+          })),
+          sourceStatusRule:
+            "Each listed value is in the draft but not in the data. Replace it with the value the data gives for the same thing, " +
+            "copied exactly; when the data has no value for it, drop it and say plainly that the data does not have it. " +
+            "Never estimate or recall a value from memory.\n",
+          abortSignal: signal,
+        });
+        const rewrite = out?.text.trim();
+        if (rewrite && rewrite !== VERIFY_UNAVAILABLE) {
+          const after = this.unsupportedInAnswer(rewrite, userPrompt, callerHistory);
+          if (after.length < unsupported.length && after.every((n) => unsupported.includes(n))) {
+            corrected = rewrite;
+            remaining = after;
+          }
+        }
+      } catch (error) {
+        if (isHalt(error)) throw error;
+        if (this.config.verbose) console.error(`[sportsclaw] number grounding: correction failed (${error instanceof Error ? error.message : String(error)})`);
+      }
+    }
+    if (this._lastRunTrace) {
+      this._lastRunTrace.numberGrounding = {
+        action: "correct", unsupported, draft: text, corrected: corrected !== undefined,
+        ...(corrected !== undefined && remaining.length > 0 ? { remaining } : {}),
+        latencyMs: Date.now() - startedAt,
+      };
+    }
+    return corrected ?? text;
+  }
+
+  /** This turn's tool results and host data for a grounding correction, each focused on the draft's claims. */
+  private groundingEvidence(draft: string, unsupported: readonly string[]): string {
+    const terms = [...new Set([...draftClaimTerms(draft), ...unsupported.flatMap((n) => n.split("-"))])];
+    let remaining = 10 * VERIFICATION_EVIDENCE_CHARS;
+    const parts: string[] = [];
+    const results = this.turnToolResults();
+    // Newest first, as the evidence check does: a late read is never starved by earlier large outputs.
+    for (let at = results.length - 1; at >= 0 && remaining > 0; at--) {
+      const output = results[at].output;
+      const shown = output.length <= remaining ? output : focusEvidenceOnClaims(output, terms, remaining);
+      if (shown.length > remaining) continue;
+      parts.unshift(`[Internal source ${at + 1}${shown === output ? "" : "; TRUNCATED: part of this output is omitted here"}]\n${shown}`);
+      remaining -= shown.length;
+    }
+    return parts.join("\n\n");
   }
 
   /**

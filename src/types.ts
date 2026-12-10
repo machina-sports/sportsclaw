@@ -352,6 +352,11 @@ export const DEFAULT_TOKEN_BUDGETS: TokenBudgets = {
 // Configuration
 // ---------------------------------------------------------------------------
 
+
+/** sportsclawConfig.groundingCheck modes. */
+export const GROUNDING_CHECKS = ["off", "flag", "correct", "withhold"] as const;
+export type GroundingCheck = (typeof GROUNDING_CHECKS)[number];
+
 export interface sportsclawConfig {
   /** LLM provider to use (default: anthropic) */
   provider?: LLMProvider;
@@ -454,13 +459,17 @@ export interface sportsclawConfig {
    */
   hostTools?: Record<string, HostToolDef>;
   /**
-   * Deterministic number grounding after the evidence checks (no model call):
-   * every number of two or more digits in the answer must appear in this turn's
-   * tool results, host context, question, caller history or local date.
-   * "flag" records misses in lastRunTrace.numberGrounding; "withhold" also replaces
-   * the answer with the "could not verify" reply. Default "off".
+   * Deterministic number grounding after the evidence checks: every number of
+   * two or more digits in the answer must appear in this turn's tool results,
+   * host context, question, caller history or local date, and a scoreline's two
+   * numbers must stand together in one source.
+   * "flag" records misses in lastRunTrace.numberGrounding; "correct" also asks the
+   * main model for one rewrite against the data, told which values no source holds
+   * (a model call only when something is missing); "withhold" replaces the answer
+   * with the "could not verify" reply. Default "off"; where the config leaves it
+   * "off", SPORTSCLAW_GROUNDING_CHECK (same values) sets it.
    */
-  groundingCheck?: "off" | "flag" | "withhold";
+  groundingCheck?: GroundingCheck;
   /**
    * Who writes the answer when every tool result of the turn is one a fixed
    * renderer fully validates (so far `<league>_get_scoreboard` and

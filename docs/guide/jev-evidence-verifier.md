@@ -67,6 +67,19 @@ Models must use a pinned `jev-X.Y.Z` identifier. Timeout accepts 250–60000 mil
 
 This isn't the legacy correction algorithm, it adds no provider route or vendor redirection, and it doesn't make the checker more accurate. An unrecognised value refuses verification before any verifier or model call instead of silently falling back to `retain`. Jev decisions, consent, fallback and abort rules are unchanged.
 
+### Number grounding
+
+`SPORTSCLAW_GROUNDING_CHECK` (programmatic `groundingCheck`, which wins when set to anything but `off`) runs after the checks above, with no model call of its own: every number of two or more digits in the answer must appear in the turn's tool results (as the model saw them), host data, question, caller history or local date. A scoreline such as `126-119` must also have its two numbers close together in one source, so numbers that only exist in different games do not make up a result. The margin of a scoreline the answer writes from known numbers, and a fractional price written as a percent or in cents, count as supported.
+
+| Value | What a miss does |
+| --- | --- |
+| `off` (default) | nothing |
+| `flag` | the answer stands; the misses go to the run trace (`numberGrounding`) |
+| `correct` | one rewrite on the main model, told which values no source holds (20 s bound); it replaces the answer only when it has fewer misses and none new, else the answer stands. The trace keeps the draft, `corrected` and any `remaining` misses |
+| `withhold` | the "could not verify" reply replaces the answer |
+
+Because it reads the turn's data rather than asking a model, it catches an invented score that a checker under `retain` or `background` lets through.
+
 **`local_only` applies to this optional verifier, not to the whole engine.** Main answer generation and other tools retain their existing provider/data policies. With Jev selected and cloud consent withheld, neither Jev nor a generative verification fallback runs.
 
 ## Decision behavior

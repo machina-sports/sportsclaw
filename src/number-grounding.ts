@@ -9,7 +9,9 @@
  * eight") count like digits. A number said of a full name the looked-up data
  * never contains is unsupported too (numbersOfUnnamedPeople). It stays narrow:
  * one-word names, teams and prose are left to the generative checker, because
- * "Lakers" in an answer is not wrong when the tool said "LAL".
+ * "Lakers" in an answer is not wrong when the tool said "LAL". A scoreline
+ * ("126-119") must also have its two numbers together in one source
+ * (unsupportedScorelines), and its margin counts as supported.
  */
 
 const UNITS = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
@@ -44,6 +46,70 @@ function numbersIn(text: string): Set<string> {
   return new Set(normalize(text).match(/\d+(?:\.\d+)?/g) ?? []);
 }
 
+/**
+ * A price or probability the data writes as a fraction (0.42, 0.425) is said as a percent or in
+ * cents ("42%", "42.5¢", rounded "43%"), so those forms count as evidence too.
+ */
+function percentForms(known: Set<string>): void {
+  for (const token of [...known]) {
+    const m = /^0\.(\d{1,3})$/.exec(token);
+    if (!m) continue;
+    const pct = Number(token) * 100;
+    known.add(String(Math.round(pct)));
+    known.add(String(Math.floor(pct)));
+    known.add(String(Number(pct.toFixed(1))));
+  }
+}
+
+/** A scoreline written in prose, "109-91", "65 - 84" or "126–119": two numbers joined by a dash. */
+const SCORELINE = /(?<![\d.:\/–—-])(\d{1,3})\s?[-–—]\s?(\d{1,3})(?![\d:\/%–—-]|\.\d)/g;
+/** How far apart, in characters of one source, a scoreline's two numbers may stand and still be one result. */
+const SCORELINE_WINDOW = 1_500;
+
+/** The scorelines of a normalized text with at least one number of two or more digits (2-1 is everywhere). */
+function scorelinesIn(text: string): Array<{ line: string; a: string; b: string }> {
+  return [...text.matchAll(SCORELINE)]
+    .filter((m) => m[1].length >= 2 || m[2].length >= 2)
+    .map((m) => ({ line: `${m[1]}-${m[2]}`, a: m[1], b: m[2] }));
+}
+
+/** Where a whole number token stands in a text. */
+function positionsOf(text: string, token: string): number[] {
+  const out: number[] = [];
+  const re = new RegExp(`(?<![\\d.])${token.replace(".", "\\.")}(?![\\d]|\\.\\d)`, "g");
+  for (const m of text.matchAll(re)) out.push(m.index ?? 0);
+  return out;
+}
+
+/** True when one source has both numbers of a scoreline close together, as one game's result is written. */
+function scorelineInSources(a: string, b: string, normalizedSources: readonly string[]): boolean {
+  return normalizedSources.some((src) => {
+    const as = positionsOf(src, a);
+    if (as.length === 0) return false;
+    const bs = a === b ? as : positionsOf(src, b);
+    return as.some((x) => bs.some((y) => (a !== b || x !== y) && Math.abs(x - y) <= SCORELINE_WINDOW));
+  });
+}
+
+/**
+ * Scorelines in `answer` whose two numbers each appear somewhere in the sources, but never together.
+ *
+ * unsupportedNumbers asks only whether each number exists, so an invented "126-119" passes when
+ * a long schedule happens to hold a 126 in one game and a 119 in another. A real result has its
+ * two scores side by side in one record. Scorelines with a number no source holds are left to
+ * unsupportedNumbers, which already reports that number.
+ */
+export function unsupportedScorelines(answer: string, sources: readonly string[]): string[] {
+  const known = numbersIn(sources.join("\n"));
+  const normalizedSources = sources.map(normalize);
+  const out: string[] = [];
+  for (const { line, a, b } of scorelinesIn(normalize(answer))) {
+    if (!known.has(a) || !known.has(b) || out.includes(line)) continue;
+    if (!scorelineInSources(a, b, normalizedSources)) out.push(line);
+  }
+  return out;
+}
+
 /** A clock time, "2:31" or "2:31:07", not part of a longer run of digits and colons. */
 const CLOCK = /(?<![\d:])\d{1,2}:\d{2}(?::\d{2})?(?![\d:])/g;
 
@@ -58,7 +124,12 @@ const CLOCK = /(?<![\d:])\d{1,2}:\d{2}(?::\d{2})?(?![\d:])/g;
  */
 export function unsupportedNumbers(answer: string, sources: readonly string[], times: readonly string[] = []): string[] {
   const known = numbersIn(sources.join("\n"));
+  percentForms(known);
   const text = normalize(answer);
+  // The margin of a scoreline the answer writes from known numbers ("Up 19 (MEM 65 - 84 SAS)") is arithmetic, not a new fact.
+  const margins = new Set(scorelinesIn(text)
+    .filter(({ a, b }) => known.has(a) && known.has(b))
+    .map(({ a, b }) => String(Math.abs(Number(a) - Number(b)))));
   const told = times.flatMap((t) => t.match(CLOCK) ?? []);
   const toldSpans = [...text.matchAll(CLOCK)]
     .filter((m) => told.some((t) => t === m[0] || t.startsWith(m[0] + ":")))
@@ -66,7 +137,7 @@ export function unsupportedNumbers(answer: string, sources: readonly string[], t
   const out: string[] = [];
   for (const { token, at } of checkedNumbers(text)) {
     if (toldSpans.some(([from, to]) => at >= from && at < to)) continue; // the time of day, as told
-    if (!known.has(token) && !out.includes(token)) out.push(token);
+    if (!known.has(token) && !margins.has(token) && !out.includes(token)) out.push(token);
   }
   return out;
 }

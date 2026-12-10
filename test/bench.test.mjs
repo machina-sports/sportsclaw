@@ -77,7 +77,7 @@ test("parseBenchArgs reads the answer-from and grounding-check modes", () => {
   assert.equal("answerFrom" in plain || "groundingCheck" in plain, false, "unset means the engine's defaults");
   const bad = [
     [["d.jsonl", "--answer-from", "code"], /--answer-from must be one of model, model\+data, data/],
-    [["d.jsonl", "--grounding-check", "on"], /--grounding-check must be one of off, flag, withhold/],
+    [["d.jsonl", "--grounding-check", "on"], /--grounding-check must be one of off, flag, correct, withhold/],
     [["d.jsonl", "--arm", "direct", "--answer-from", "data"], /apply to the routed arms only/],
     [["d.jsonl", "--arm", "raw-tools", "--grounding-check", "flag"], /apply to the routed arms only/],
   ];

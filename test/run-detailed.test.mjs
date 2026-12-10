@@ -28,7 +28,7 @@ const { MockLanguageModelV3 } = await import("ai/test");
 const { tool, jsonSchema } = await import("ai");
 const { sportsclawEngine } = await import("../dist/engine.js");
 const { INJECTION_REFUSAL_TEXT } = await import("../dist/index.js");
-const { unsupportedNumbers, numbersOfUnnamedPeople, dateSources, timeSources } = await import("../dist/number-grounding.js");
+const { unsupportedNumbers, unsupportedScorelines, numbersOfUnnamedPeople, dateSources, timeSources } = await import("../dist/number-grounding.js");
 const { dataAnswer } = await import("../dist/data-answer.js");
 const { mediaPartFor } = await import("../dist/media-input.js");
 
@@ -382,7 +382,7 @@ describe("a refused media tool call says why in its progress event", () => {
   });
 });
 
-describe("number grounding (opt-in, no model call)", () => {
+describe("number grounding (opt-in)", () => {
   it("finds numbers no source contains, as whole tokens", () => {
     assert.deepEqual(unsupportedNumbers("Lakers won 112-108.", ["LAL 138 MIA 117"]), ["112", "108"]);
     assert.deepEqual(unsupportedNumbers("Game 99.", ["event 401909921"]), ["99"], "not found inside a longer number");
@@ -439,6 +439,26 @@ describe("number grounding (opt-in, no model call)", () => {
     assert.deepEqual(numbersOfUnnamedPeople("Jalen Brunson scored 32 points.", []), [], "no data, nothing to compare with");
   });
 
+  it("unsupportedScorelines: a score needs its two numbers together in one source", () => {
+    // Made-up teams and numbers. The schedule has a 126 in one game and a 119 in another, far apart.
+    const filler = "x".repeat(2_000);
+    const schedule = `{"home":"Harbor","home_score":126,"away":"Ridgeway","away_score":101} ${filler} {"home":"Lakeside","home_score":119,"away":"Pinecrest","away_score":91} {"home":"Summit","home_score":109,"away":"Valley","away_score":91}`;
+    assert.deepEqual(unsupportedNumbers("Summit won 126-119.", [schedule]), [], "each number exists somewhere");
+    assert.deepEqual(unsupportedScorelines("Summit won 126-119.", [schedule]), ["126-119"]);
+    assert.deepEqual(unsupportedScorelines("Summit won 109–91.", [schedule]), [], "side by side in one record");
+    assert.deepEqual(unsupportedScorelines("Summit won 109 - 91 (VAL 91 - 109 SUM).", [schedule]), [], "either order, spaced dashes");
+    assert.deepEqual(unsupportedScorelines("Summit won 112-108.", [schedule]), [], "numbers no source has are unsupportedNumbers' to report");
+    assert.deepEqual(unsupportedScorelines("A 2-1 win on 2026-12-08 at 7:30-9:00.", [schedule]), [], "one-digit scores, dates and times are not checked");
+  });
+
+  it("a margin of a written scoreline and a price as a percent are supported", () => {
+    const data = ['{"home":"Summit","home_score":84,"away":"Valley","away_score":65,"period":3}', '{"outcome":"Harbor","price":0.425}'];
+    assert.deepEqual(unsupportedNumbers("Summit Up 19 📣 (VAL 65 - 84 SUM, 3Q)", data), []);
+    assert.deepEqual(unsupportedNumbers("Summit Up 21 (VAL 65 - 84 SUM)", data), ["21"], "a wrong margin is still caught");
+    assert.deepEqual(unsupportedNumbers("Harbor at 42.5% (43¢), 42 cents to win.", data), []);
+    assert.deepEqual(unsupportedNumbers("Harbor at 48%.", data), ["48"]);
+  });
+
   /** The tool returns 138-117; the model's answer is given per test. */
   const grounded = (answer, groundingCheck, extra = {}) => {
     const { engine } = makeEngine({ answer: () => answer });
@@ -464,6 +484,58 @@ describe("number grounding (opt-in, no model call)", () => {
     assert.equal(r.outcome, "withheld");
     assert.match(r.text, /could not verify/);
     assert.equal(r.trace.numberGrounding.draft, "Lakers won 112-108.");
+  });
+
+  it("correct replaces an invented score with the data's, after one rewrite", async () => {
+    const editor = (call) => /expert sports editor/.test(textOf(call.prompt.filter((m) => m.role === "system")));
+    const { engine } = makeEngine({ answer: (call) => (editor(call) ? "Lakers won 138-117." : "Lakers won 112-108.") });
+    engine.config.groundingCheck = "correct";
+    const r = await engine.runDetailed("Who won Heat at Lakers?", caller);
+    assert.equal(r.outcome, "answer");
+    assert.equal(r.text, "Lakers won 138-117.");
+    const g = r.trace.numberGrounding;
+    assert.equal(g.action, "correct");
+    assert.deepEqual(g.unsupported, ["112", "108"]);
+    assert.equal(g.draft, "Lakers won 112-108.");
+    assert.equal(g.corrected, true);
+    assert.equal(g.remaining, undefined);
+    assert.ok(!engine.history.some((m) => JSON.stringify(m.content).includes("112-108")), "the replaced draft leaves the transcript");
+  });
+
+  it("correct keeps the draft when the rewrite invents something new", async () => {
+    const editor = (call) => /expert sports editor/.test(textOf(call.prompt.filter((m) => m.role === "system")));
+    const { engine } = makeEngine({ answer: (call) => (editor(call) ? "Lakers won 140-99." : "Lakers won 112-117.") });
+    engine.config.groundingCheck = "correct";
+    const r = await engine.runDetailed("Who won Heat at Lakers?", caller);
+    assert.equal(r.text, "Lakers won 112-117.");
+    assert.equal(r.trace.numberGrounding.corrected, false);
+  });
+
+  it("correct makes no extra model call when every number is grounded", async () => {
+    let editorCalls = 0;
+    const { engine } = makeEngine({
+      answer: (call) => {
+        if (/expert sports editor/.test(textOf(call.prompt.filter((m) => m.role === "system")))) editorCalls++;
+        return "Lakers won 138-117, by 21.";
+      },
+    });
+    engine.config.groundingCheck = "correct";
+    const r = await engine.runDetailed("Who won Heat at Lakers?", caller);
+    assert.equal(r.text, "Lakers won 138-117, by 21.");
+    assert.equal(editorCalls, 0);
+    assert.equal(r.trace.numberGrounding, undefined);
+  });
+
+  it("SPORTSCLAW_GROUNDING_CHECK turns the check on where the config leaves it off", async () => {
+    process.env.SPORTSCLAW_GROUNDING_CHECK = "flag";
+    try {
+      const r = await grounded("Lakers won 112-108.", "off");
+      assert.deepEqual(r.trace.numberGrounding, { action: "flag", unsupported: ["112", "108"] });
+      const named = await grounded("Lakers won 112-108.", "withhold");
+      assert.equal(named.outcome, "withheld", "a configured mode wins");
+    } finally {
+      delete process.env.SPORTSCLAW_GROUNDING_CHECK;
+    }
   });
 
   it("a number that is in the data is still unsupported when it is said of a person the data never names", async () => {
