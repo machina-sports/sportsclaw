@@ -1275,3 +1275,19 @@ test('a no-tools follow-up is routed again with the previous question when recen
   `);
   assert.deepEqual(result, {calls:2});
 });
+
+test('outside public-data mode, an advisory route still offers the reader of an oversized result', () => {
+  const result = runIsolated('jev-query-advisory-', `
+    ${REAL}
+    const payloads = {nba_get_scores:bigSchedule('nba', 'NBA_ROW_MARKER'), nfl_get_scores:'{}'};
+    const draft = 'FINAL: Lakers host the Celtics at 19:30.';
+    const {engine, counts} = realHarness({pool:[], disposition:'select', required:['c0'], payloads,
+      script:fetchQueryAnswer('nba_get_scores', {${LAKERS}, fields:['id','home','away','start']}, draft)});
+    await engine.run('Who’s playing today?');
+    const withData = counts.mainPrompts.filter((p) => p.offered.includes('nba_get_scores'));
+    assert.ok(withData.length >= 1, 'the data tool was offered');
+    assert.ok(withData.every((p) => p.offered.includes('query_tool_result')), 'the reader is offered beside the data tool');
+    console.log(JSON.stringify({ok: true}));
+  `);
+  assert.deepEqual(result, {ok: true});
+});

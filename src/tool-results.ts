@@ -187,6 +187,36 @@ function previewNestedMarkets(markets: Array<Record<string, unknown> & { outcome
   };
 }
 
+// Game rows: each side's team and score sit in a short `competitors` list
+// that "array(2)" hides, so a schedule preview would show a final with no
+// score. Their preview keeps team, side, score and winner, as given.
+const MAX_PREVIEW_COMPETITORS = 4;
+const COMPETITOR_FIELDS = ["abbreviation", "name", "display_name", "displayName", "home_away", "homeAway", "score", "winner"];
+
+function isCompetitorList(v: unknown): v is Record<string, unknown>[] {
+  return Array.isArray(v) && v.length > 0 && v.length <= MAX_PREVIEW_COMPETITORS &&
+    v.every((c) => isPlainObject(c) && (Object.hasOwn(c, "score") || isPlainObject(c.team)));
+}
+
+/** A score as given: a scalar, or an ESPN-style object's display value or value. */
+function scoreValue(v: unknown): unknown {
+  if (isPlainObject(v)) return describeValue(v.displayValue ?? v.display_value ?? v.value ?? v);
+  return describeValue(v);
+}
+
+function previewCompetitors(list: Record<string, unknown>[]): unknown[] {
+  return list.map((c) => {
+    const team = isPlainObject(c.team) ? c.team : {};
+    const out: Record<string, unknown> = {};
+    for (const k of COMPETITOR_FIELDS) {
+      const v = Object.hasOwn(c, k) ? c[k] : team[k];
+      if (v === undefined || isPlainObject(v) && k !== "score" || Array.isArray(v)) continue;
+      out[k] = k === "score" ? scoreValue(v) : describeValue(v);
+    }
+    return out;
+  });
+}
+
 function previewRow(row: unknown, rowPath: string): unknown {
   if (!isPlainObject(row)) return describeValue(row);
   const entries = Object.entries(row);
@@ -195,6 +225,7 @@ function previewRow(row: unknown, rowPath: string): unknown {
   for (const [k, v] of entries.slice(0, PREVIEW_FIELDS)) {
     if (market && k === "outcomes") Object.assign(shown, previewOutcomes(row.outcomes as Record<string, unknown>[]));
     else if (k === "markets" && isMarketList(v)) shown[k] = previewNestedMarkets(v, joinPath(rowPath, k));
+    else if (k === "competitors" && isCompetitorList(v)) shown[k] = previewCompetitors(v);
     else shown[k] = describeValue(v);
   }
   if (entries.length > PREVIEW_FIELDS) shown["…"] = `${entries.length - PREVIEW_FIELDS} more fields`;
