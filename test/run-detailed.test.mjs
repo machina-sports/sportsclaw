@@ -459,6 +459,22 @@ describe("number grounding (opt-in)", () => {
     assert.deepEqual(unsupportedNumbers("Harbor at 48%.", data), ["48"]);
   });
 
+  it("a rounded decimal, a one-digit record and a chance implied by odds are supported", () => {
+    // Made-up values, in the shapes a points leader, a team record and a sportsbook line come in.
+    const data = ['{"player":"R. Okafor","ppg":35.857}', '{"team":"Harbor","wins":20,"losses":5,"streak":"W4"}', '{"team":"Harbor","moneyline":-150},{"team":"Ridgeway","moneyline":"+130"}'];
+    assert.deepEqual(unsupportedNumbers("Okafor leads at 35.9 ppg (35.86, about 36).", data), []);
+    assert.deepEqual(unsupportedNumbers("Okafor leads at 34.9 ppg.", data), ["34.9"], "a different value is still caught");
+    assert.deepEqual(unsupportedScorelines("Harbor (20-5) host Ridgeway.", data), [], "a one-digit side is not paired");
+    assert.deepEqual(unsupportedNumbers("Harbor -150 (60% implied), Ridgeway +130 (43.5%, about 43%).", data), []);
+    assert.deepEqual(unsupportedNumbers("Harbor at 65% implied.", data), ["65"]);
+  });
+
+  it("chances with the bookmaker's margin taken out are supported", () => {
+    const odds = '{"home":{"implied_probability":0.545455,"american":-120.0,"team":"Harbor"},"away":{"implied_probability":0.497512,"american":101.0,"team":"Ridgeway"}}';
+    assert.deepEqual(unsupportedNumbers("Harbor 52.3% — Ridgeway 47.7% (no-vig), 54.5% and 49.8% as listed.", [odds]), []);
+    assert.deepEqual(unsupportedNumbers("Harbor 58.1%.", [odds]), ["58.1"]);
+  });
+
   /** The tool returns 138-117; the model's answer is given per test. */
   const grounded = (answer, groundingCheck, extra = {}) => {
     const { engine } = makeEngine({ answer: () => answer });
@@ -536,6 +552,23 @@ describe("number grounding (opt-in)", () => {
     } finally {
       delete process.env.SPORTSCLAW_GROUNDING_CHECK;
     }
+  });
+
+  it("a number in an oversized result counts even when the model saw only its overview", async () => {
+    // The real tool wrapper keeps the whole output (keepFullOutput) and shows the model an overview.
+    const big = JSON.stringify({ games: [{ home: "Harbor", away: "Ridgeway", home_score: "777", away_score: "4321" }] });
+    const { engine } = makeEngine({ answer: () => "Harbor won 777-4321." });
+    engine.buildTools = () => ({
+      nba_get_scoreboard: tool({
+        description: "NBA scores",
+        inputSchema: jsonSchema({ type: "object", properties: { date: { type: "string" } } }),
+        execute: async () => { engine.keepFullOutput(big); return "[overview: 1 game, query r1 for scores]"; },
+      }),
+    });
+    engine.config.groundingCheck = "flag";
+    const r = await engine.runDetailed("Who won?", caller);
+    assert.ok(!r.toolResults[0].output.includes("4321"), "the model saw an overview");
+    assert.equal(r.trace.numberGrounding, undefined, JSON.stringify(r.trace.numberGrounding));
   });
 
   it("a number that is in the data is still unsupported when it is said of a person the data never names", async () => {
