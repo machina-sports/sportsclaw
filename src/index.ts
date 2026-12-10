@@ -3601,7 +3601,7 @@ function printHelp(): void {
   console.log("  Environment variables override config file values.");
   console.log("");
   console.log("Environment:");
-  console.log("  sportsclaw_PROVIDER     LLM provider: anthropic, openai, google, azure-foundry, or openai-compatible (default: anthropic)");
+  console.log("  sportsclaw_PROVIDER     LLM provider: anthropic, openai, google, azure-foundry, openai-compatible, or gateway (default: anthropic)");
   console.log("  sportsclaw_MODEL        Model override (default: depends on provider)");
   console.log("  ANTHROPIC_API_KEY       API key for Anthropic (required when provider=anthropic)");
   console.log("  OPENAI_API_KEY          API key for OpenAI (required when provider=openai)");

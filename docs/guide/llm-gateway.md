@@ -32,6 +32,55 @@ SPORTSCLAW_GATEWAY_FALLBACK_MODELS=gemini-3.8-flash,anthropic/<claude-model>
 SPORTSCLAW_GATEWAY_PROVIDER_ORDER=vertex,google
 ```
 
+## AI Gateway as the only provider
+
+`SPORTSCLAW_PROVIDER=gateway` runs every model call on Vercel AI Gateway with one
+key, including open-weight models that have no provider of their own here.
+`SPORTSCLAW_MODEL` is a full gateway id (`creator/model`, e.g.
+`deepseek/deepseek-v4.1-flash-1017`). The default is
+`deepseek/deepseek-v4.1-flash-1017`.
+
+| Env | Meaning |
+| --- | --- |
+| `SPORTSCLAW_PROVIDER=gateway` | Use the gateway for the main model. Also turns on the gateway transport for roles still set to `google`, `anthropic` or `openai`. |
+| `AI_GATEWAY_API_KEY` | Required. Without it the engine fails at start-up with a clear message (there is no direct provider to fall back to). |
+| `SPORTSCLAW_GATEWAY_FALLBACK_MODELS` | Full `creator/model` ids tried in order when the primary fails. Bare ids are ignored for this provider. |
+| `SPORTSCLAW_GATEWAY_PROVIDER_ORDER` | Serving providers to try per model, e.g. `cerebras,groq`. |
+
+Reasoning: the thinking budget is sent as one entry per creator namespace
+(`anthropic`, `openai`, `google`); the serving provider reads its own. Open-weight
+models keep their provider's default reasoning, because AI SDK 6 has no shared
+reasoning option. Pick a non-reasoning model or variant where latency matters.
+
+### Decisions on the gateway
+
+With `SPORTSCLAW_LLM_GATEWAY=vercel` or `SPORTSCLAW_PROVIDER=gateway`, and
+`AI_GATEWAY_API_KEY` set, every decision client (Jev and Gemini) sends its
+request to the gateway's TypeSafe-compatible endpoint
+(`https://ai-gateway.vercel.sh/typesafe/v1/systemone`) with the gateway key.
+Callers and the `*_PROVIDER` settings do not change. `TYPESAFE_API_KEY` and
+`GEMINI_API_KEY` are not used on this route.
+
+| Env | Meaning |
+| --- | --- |
+| `SPORTSCLAW_GATEWAY_DECISION_MODEL` | One model for every decision, e.g. `typesafe-ai/jev-1.14.0`. Unset: each client keeps its model under the gateway prefix (`jev-1.14.0` → `typesafe-ai/jev-1.14.0`, `gemini-decision-1` → `google/gemini-decision-1`). |
+| `SPORTSCLAW_GATEWAY_DECISION_FALLBACK_MODELS` | `creator/model` ids tried when the primary fails, sent as `providerOptions.gateway.models`. |
+
+Images and video are not sent on this route; such a decision returns
+`media_unsupported` and the caller's fallback applies.
+
+Example:
+
+```sh
+SPORTSCLAW_PROVIDER=gateway
+SPORTSCLAW_MODEL=deepseek/deepseek-v4.1-flash-1017
+SPORTSCLAW_LLM_GATEWAY=vercel
+AI_GATEWAY_API_KEY=...            # from your secret store
+SPORTSCLAW_GATEWAY_FALLBACK_MODELS=openai/gpt-oss-120b,anthropic/claude-haiku-5.5
+SPORTSCLAW_GATEWAY_DECISION_MODEL=typesafe-ai/jev-1.14.0
+SPORTSCLAW_GATEWAY_DECISION_FALLBACK_MODELS=google/gemini-decision-1
+```
+
 ## Direct Gemini fallback (no gateway)
 
 For the `google` provider called directly. On 503/429/500 or a timed-out

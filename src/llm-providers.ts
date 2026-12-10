@@ -31,7 +31,12 @@ import { openai, createOpenAI } from "@ai-sdk/openai";
 import { google, createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createVertex } from "@ai-sdk/google-vertex";
 import { resolveGoogleFallbackSettings, withGoogleFallback } from "./google-fallback.js";
-import { isGatewayRoutable, resolveGatewayModel, resolveGatewaySettings } from "./llm-gateway.js";
+import {
+  isGatewayRoutable,
+  resolveGatewayModel,
+  resolveGatewayProviderModel,
+  resolveGatewaySettings,
+} from "./llm-gateway.js";
 
 import {
   createAnthropicOAuthProvider,
@@ -551,6 +556,9 @@ export function resolveModel(
     if (gateway) return resolveGatewayModel(provider, modelId, gateway);
   }
   switch (provider) {
+    case "gateway":
+      // Vercel AI Gateway as the only provider: any "creator/model" id.
+      return resolveGatewayProviderModel(modelId);
     case "anthropic":
       if (auth?.anthropic?.kind === "oauth_claude_code") {
         return createAnthropicOAuthProvider({
@@ -601,7 +609,7 @@ export function resolveModel(
     }
     default:
       throw new Error(
-        `Unsupported provider: "${provider}". Use "anthropic", "openai", "google", "azure-foundry", or "openai-compatible".`,
+        `Unsupported provider: "${provider}". Use "anthropic", "openai", "google", "azure-foundry", "openai-compatible", or "gateway".`,
       );
   }
 }

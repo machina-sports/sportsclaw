@@ -724,6 +724,8 @@ function defaultModelFor(provider: LLMProvider): string {
     case "openai-compatible":
       // Server-defined model ids; the job config must name one.
       return "";
+    case "gateway":
+      return "deepseek/deepseek-v4.1-flash-1017";
   }
 }
 

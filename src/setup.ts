@@ -63,6 +63,7 @@ async function bootstrapApiKey(): Promise<BootstrapResult> {
     { provider: "openai", envVar: "OPENAI_API_KEY" },
     { provider: "google", envVar: "GOOGLE_GENERATIVE_AI_API_KEY" },
     { provider: "azure-foundry", envVar: "AZURE_FOUNDRY_API_KEY" },
+    { provider: "gateway", envVar: "AI_GATEWAY_API_KEY" },
   ];
 
   for (const { provider, envVar } of checks) {
@@ -252,6 +253,7 @@ function buildSetupTools(): ToolSet {
           "azure-foundry": !!(
             process.env.AZURE_FOUNDRY_API_KEY || envState.AZURE_FOUNDRY_API_KEY
           ),
+          gateway: !!(process.env.AI_GATEWAY_API_KEY || envState.AI_GATEWAY_API_KEY),
         },
         platforms: {
           discord: !!(
