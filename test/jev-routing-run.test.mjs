@@ -1246,3 +1246,32 @@ test('the fast lookup stays behind every gate and never dispatches an unauthoriz
   `);
   assert.deepEqual(result, {cases:5});
 });
+
+test('a no-tools follow-up is routed again with the previous question when recent context is on', () => {
+  const result = runIsolated('jev-run-followup-reroute-', `
+    const messages = [
+      {role:'user', content:'PRIOR_USER_MARKER NBA scores yesterday'},
+      {role:'assistant', content:[{type:'text',text:'Lakers won 101-99.'}]},
+    ];
+    const {engine, counts, bodies} = harness({routing:{disposition:'no_tools'}, messages, reply:'REROUTED_REPLY'});
+    engine.config.routing.includeRecentContext = true;
+    // The plain follow-up gets no tools; the one with the previous question gets nba.
+    let calls = 0;
+    const originalResolve = engine.resolveActiveToolsForPrompt.bind(engine);
+    engine.resolveActiveToolsForPrompt = async (prompt, ...rest) => {
+      calls++;
+      if (prompt.includes('PRIOR_USER_MARKER')) {
+        return {activeTools:['nba_get_scores'], decision:{selectedSkills:['nba'],mode:'focused',confidence:.9,reason:'test'},
+          routeMeta:{modelUsed:null,llmAttempted:false,llmSucceeded:false,llmDurationMs:0,
+            routing:{status:'selected',source:'jev',reasonCode:'advisory_selection',selectedIds:['nba'],latencyMs:1}}};
+      }
+      return originalResolve(prompt, ...rest);
+    };
+    const answer = await engine.run('go get it');
+    assert.match(answer, /REROUTED_REPLY/);
+    assert.equal(calls, 2, 'routed twice: plain, then with the previous question');
+    assert.deepEqual(engine.lastRunTrace.routedSkills, ['nba']);
+    console.log(JSON.stringify({calls}));
+  `);
+  assert.deepEqual(result, {calls:2});
+});

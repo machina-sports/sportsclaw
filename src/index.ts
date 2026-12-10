@@ -3462,9 +3462,21 @@ async function cmdMcp(args: string[]): Promise<void> {
     }
     console.log("");
 
+  } else if (sub === "warm") {
+    // Rediscover every server's tools and pod inventory and rewrite the cache,
+    // so the next query process starts from it (a host runs this at start and
+    // before the cache TTL ends; a cold discovery costs seconds per question).
+    const manager = new McpManager(false, true);
+    const started = Date.now();
+    try {
+      await manager.connectAll();
+    } finally {
+      await manager.disconnectAll();
+    }
+    console.log(JSON.stringify({ warmed: manager.serverCount, ms: Date.now() - started }));
   } else {
     console.error(`Unknown mcp subcommand: "${sub}"`);
-    console.error("Usage: sportsclaw mcp [add|remove|list]");
+    console.error("Usage: sportsclaw mcp [add|remove|list|warm]");
     process.exit(1);
   }
 }
