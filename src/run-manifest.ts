@@ -27,6 +27,16 @@ import { endpointHost } from "./openai-compatible.js";
 import type { InferenceReceipt } from "./inference/receipt.js";
 import type { LLMProvider, SamplingConfig } from "./types.js";
 
+// Package metadata only: importing sports_skills itself takes about half a second.
+export const SPORTS_SKILLS_VERSION_SCRIPT = [
+  "import importlib.metadata as m",
+  "try:",
+  "    print(m.version('sports-skills'))",
+  "except Exception:",
+  "    from sports_skills import __version__",
+  "    print(__version__)",
+].join("\n");
+
 export const RUN_MANIFEST_VERSION = 1;
 
 const MAX_SEED = 2_147_483_647;
@@ -364,7 +374,7 @@ export function readSportsSkillsVersion(pythonPath: string, timeoutMs = 10_000):
   return new Promise((resolve) => {
     execFile(
       pythonPath,
-      ["-c", "from sports_skills import __version__; print(__version__)"],
+      ["-c", SPORTS_SKILLS_VERSION_SCRIPT],
       { encoding: "utf-8", timeout: timeoutMs },
       (error, stdout) => {
         if (error) {

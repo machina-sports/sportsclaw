@@ -291,6 +291,55 @@ class HostedHistoryRelayTest(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(sum(1 for e in lines if e["type"] == "heartbeat"), 2)
         self.assertEqual(lines[-1]["type"], "response")
 
+    # -- query queue -----------------------------------------------------
+
+    async def test_a_busy_relay_queues_the_query_until_a_slot_frees(self):
+        app = self.client.server.app
+        with mock.patch.object(relay_server, "MAX_QUERY_CONCURRENCY", 1), \
+                mock.patch.object(relay_server, "QUERY_QUEUE_SECONDS", 5):
+            app["active_queries"] = 1
+            pending = asyncio.ensure_future(self._sync({"prompt": FOLLOW_UP}))
+            await asyncio.sleep(0.2)
+            self.assertFalse(pending.done(), "waits instead of a 429")
+            self.assertEqual(len(app["query_waiters"]), 1)
+            app["active_queries"] = 0
+            status, body = await pending
+        self.assertEqual((status, body["text"]), (200, "ok"))
+        self.assertEqual(app["active_queries"], 0)
+        self.assertEqual(app["query_waiters"], [])
+
+    async def test_queued_queries_are_served_in_order(self):
+        app = self.client.server.app
+        order = []
+        with mock.patch.object(relay_server, "MAX_QUERY_CONCURRENCY", 1), \
+                mock.patch.object(relay_server, "QUERY_QUEUE_SECONDS", 5):
+            app["active_queries"] = 1
+            async def ask(name):
+                await self._sync({"prompt": FOLLOW_UP})
+                order.append(name)
+            first = asyncio.ensure_future(ask("first"))
+            await asyncio.sleep(0.1)
+            second = asyncio.ensure_future(ask("second"))
+            await asyncio.sleep(0.1)
+            app["active_queries"] = 0
+            await asyncio.gather(first, second)
+        self.assertEqual(order, ["first", "second"])
+
+    async def test_a_full_queue_or_a_long_wait_still_answers_429(self):
+        app = self.client.server.app
+        with mock.patch.object(relay_server, "MAX_QUERY_CONCURRENCY", 1), \
+                mock.patch.object(relay_server, "QUERY_QUEUE_SECONDS", 0.2):
+            app["active_queries"] = 1
+            launches = len(self.launches)
+            status, body = await self._sync({"prompt": FOLLOW_UP})
+            self.assertEqual((status, body["error"]), (429, "query capacity exhausted"))
+            with mock.patch.object(relay_server, "QUERY_QUEUE_MAX", 0):
+                status, _ = await self._sync({"prompt": FOLLOW_UP})
+                self.assertEqual(status, 429)
+            self.assertEqual(len(self.launches), launches, "nothing ran")
+            self.assertEqual(app["query_waiters"], [])
+            app["active_queries"] = 0
+
     # -- run steps -------------------------------------------------------
 
     async def test_sync_returns_each_finished_tool_call_without_inputs_outputs_or_errors(self):

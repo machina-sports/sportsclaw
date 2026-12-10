@@ -17,13 +17,16 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
+  statSync,
   writeFileSync,
   unlinkSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import type { SportSchema, sportsclawConfig } from "./types.js";
 import { buildSubprocessEnv } from "./tools.js";
+import { SPORTS_SKILLS_VERSION_SCRIPT } from "./run-manifest.js";
 import { buildSportsSkillsRepairCommand, checkPythonVersion, MIN_PYTHON_VERSION } from "./python.js";
 
 // ---------------------------------------------------------------------------
@@ -396,11 +399,21 @@ export function listSchemas(): string[] {
  * install or repair it automatically via pip.
  *
  * Returns true only when both base package and F1 module are importable.
+ * A passing check is remembered (see preflight stamp below), so one-shot runs
+ * do not pay for several Python imports before every answer.
  */
 export async function ensureSportsSkills(
   config?: Partial<sportsclawConfig>
 ): Promise<boolean> {
   const pythonPath = config?.pythonPath ?? "python3";
+  if (readPreflightStamp(pythonPath)) return true;
+  const ok = await ensureSportsSkillsUncached(pythonPath);
+  if (ok) writePreflightStamp(pythonPath, {});
+  else clearPreflightStamp();
+  return ok;
+}
+
+async function ensureSportsSkillsUncached(pythonPath: string): Promise<boolean> {
 
   // Preflight: ensure Python >= 3.10 before attempting any imports
   const pyCheck = checkPythonVersion(pythonPath);
@@ -540,6 +553,108 @@ export async function ensureSportsSkills(
 // Installed version detection
 // ---------------------------------------------------------------------------
 
+
+// ---------------------------------------------------------------------------
+// Preflight stamp
+// ---------------------------------------------------------------------------
+
+/** How long a passing preflight is trusted (SPORTSCLAW_PREFLIGHT_TTL_SECONDS; 0 turns the stamp off). */
+const DEFAULT_PREFLIGHT_TTL_SECONDS = 6 * 60 * 60;
+
+interface PreflightStamp {
+  pythonPath: string;
+  /** Modification times of the interpreter's site-packages: an install or removal changes them. */
+  packagesKey: string;
+  checkedAt: number;
+  version?: string;
+}
+
+function preflightTtlMs(): number {
+  const raw = process.env.SPORTSCLAW_PREFLIGHT_TTL_SECONDS;
+  const seconds = raw === undefined || raw.trim() === "" ? DEFAULT_PREFLIGHT_TTL_SECONDS : Number(raw);
+  return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 0;
+}
+
+export function preflightStampPath(): string {
+  return join(homedir(), ".sportsclaw", "preflight.json");
+}
+
+/**
+ * A key that changes when packages are installed into or removed from the
+ * interpreter's environment: the mtimes of `<prefix>/lib/python3.*\/site-packages`
+ * next to the interpreter. Empty when none is found (the TTL alone applies).
+ */
+export function sitePackagesKey(pythonPath: string): string {
+  try {
+    const lib = join(dirname(dirname(pythonPath)), "lib");
+    const parts: string[] = [];
+    for (const name of readdirSync(lib).sort()) {
+      if (!/^python3\.\d+$/.test(name)) continue;
+      const site = join(lib, name, "site-packages");
+      if (existsSync(site)) parts.push(`${name}:${statSync(site).mtimeMs}`);
+    }
+    return parts.join(",");
+  } catch {
+    return "";
+  }
+}
+
+/** The stamp of a passing preflight for this interpreter, if it is still fresh and its packages unchanged. */
+export function readPreflightStamp(pythonPath: string, now: number = Date.now()): PreflightStamp | null {
+  const ttl = preflightTtlMs();
+  if (ttl === 0) return null;
+  try {
+    const stamp = JSON.parse(readFileSync(preflightStampPath(), "utf-8")) as Partial<PreflightStamp>;
+    if (stamp.pythonPath !== pythonPath || typeof stamp.checkedAt !== "number") return null;
+    if (now - stamp.checkedAt < 0 || now - stamp.checkedAt > ttl) return null;
+    if (stamp.packagesKey !== sitePackagesKey(pythonPath)) return null;
+    return stamp as PreflightStamp;
+  } catch {
+    return null;
+  }
+}
+
+function writePreflightStamp(pythonPath: string, fields: { version?: string }, now: number = Date.now()): void {
+  if (preflightTtlMs() === 0) return;
+  try {
+    const prior = readPreflightStamp(pythonPath, now);
+    const stamp: PreflightStamp = {
+      pythonPath,
+      packagesKey: sitePackagesKey(pythonPath),
+      checkedAt: prior?.checkedAt ?? now,
+      ...(fields.version ?? prior?.version ? { version: fields.version ?? prior?.version } : {}),
+    };
+    mkdirSync(dirname(preflightStampPath()), { recursive: true });
+    const tmp = `${preflightStampPath()}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(stamp));
+    renameSync(tmp, preflightStampPath());
+  } catch {
+    // a missing stamp only means the next run checks again
+  }
+}
+
+/** Forgets the stamp: the next run checks the interpreter again. */
+export function clearPreflightStamp(): void {
+  try {
+    unlinkSync(preflightStampPath());
+  } catch {
+    // already gone
+  }
+}
+
+/**
+ * The installed sports-skills version, from a fresh preflight stamp when there
+ * is one, otherwise read from Python (and kept on the stamp).
+ */
+export function getInstalledSportsSkillsVersionCached(config?: Partial<sportsclawConfig>): string | null {
+  const pythonPath = config?.pythonPath ?? "python3";
+  const stamp = readPreflightStamp(pythonPath);
+  if (stamp?.version) return stamp.version;
+  const version = getInstalledSportsSkillsVersion({ pythonPath });
+  if (stamp && version) writePreflightStamp(pythonPath, { version });
+  return version;
+}
+
 /**
  * Get the installed sports-skills package version by running Python.
  * Returns the version string (e.g., "0.9.6") or null if unavailable.
@@ -562,7 +677,7 @@ export function getInstalledSportsSkillsVersion(
   try {
     const output = execFileSync(
       pythonPath,
-      ["-c", "from sports_skills import __version__; print(__version__)"],
+      ["-c", SPORTS_SKILLS_VERSION_SCRIPT],
       { timeout: 10_000, encoding: "utf-8", stdio: ["pipe", "pipe", "pipe"] }
     );
     return output.trim() || null;

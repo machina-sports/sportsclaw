@@ -57,7 +57,20 @@ class Contracts(unittest.IsolatedAsyncioTestCase):
 
     async def test_admission_and_release_on_cancel(self):
         app = {"active_queries": relay.MAX_QUERY_CONCURRENCY}
-        self.assertEqual((await relay.query_sync(self.request(app=app))).status, 429)
+        # With the wait line off, a full relay refuses at once (the line itself is tested in docker/relay).
+        queue_seconds = relay.QUERY_QUEUE_SECONDS
+        relay.QUERY_QUEUE_SECONDS = 0
+        try:
+            self.assertEqual((await relay.query_sync(self.request(app=app))).status, 429)
+        finally:
+            relay.QUERY_QUEUE_SECONDS = queue_seconds
+        # With it on, a short wait that runs out is the same refusal, and leaves nobody in line.
+        relay.QUERY_QUEUE_SECONDS = 0.1
+        try:
+            self.assertEqual((await relay.query_sync(self.request(app=app))).status, 429)
+        finally:
+            relay.QUERY_QUEUE_SECONDS = queue_seconds
+        self.assertEqual(app["query_waiters"], [])
         app["active_queries"] = 0
         started = asyncio.Event()
         @relay.query_guard

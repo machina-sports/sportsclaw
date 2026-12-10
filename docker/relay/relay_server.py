@@ -101,6 +101,12 @@ SPORTSCLAW_ENTRY = os.environ.get("SPORTSCLAW_ENTRY", "/app/dist/index.js")
 DEFAULT_TIMEOUT = int(os.environ.get("RELAY_TIMEOUT", 180))
 MAX_QUERY_TIMEOUT = int(os.environ.get("RELAY_MAX_QUERY_TIMEOUT", 300))
 MAX_QUERY_CONCURRENCY = int(os.environ.get("RELAY_MAX_QUERY_CONCURRENCY", 4))
+# Past the concurrency limit a query waits its turn (first come, first served) instead of
+# being refused at once: up to RELAY_QUERY_QUEUE_MAX waiting, each for at most
+# RELAY_QUERY_QUEUE_SECONDS. 0 for either restores the immediate 429.
+QUERY_QUEUE_MAX = int(os.environ.get("RELAY_QUERY_QUEUE_MAX", 16))
+QUERY_QUEUE_SECONDS = float(os.environ.get("RELAY_QUERY_QUEUE_SECONDS", 45))
+QUERY_QUEUE_POLL_SECONDS = 0.05
 # Mirrors DEFAULT_CONFIG.maxTurns in src/types.ts: a caller can lower the step
 # limit, never raise it past the engine's own.
 ENGINE_MAX_TURNS = 25
@@ -290,15 +296,47 @@ def query_guard(handler):
         if "market" in body and not market_cards_enabled():
             return web.json_response({"status": False, "error": "market contract unavailable"}, status=503)
         app = request.app
-        # No await between inspection and increment: admission is atomic on the event loop.
-        if app.get("active_queries", 0) >= MAX_QUERY_CONCURRENCY:
+        if not await _admit_query(app):
             return web.json_response({"status": False, "error": "query capacity exhausted"}, status=429)
-        app["active_queries"] = app.get("active_queries", 0) + 1
         try:
             return await handler(request)
         finally:
             app["active_queries"] -= 1
     return guarded
+
+
+async def _admit_query(app: web.Application) -> bool:
+    """Takes a query slot, waiting in line when all are busy. False when the line is full or the
+    wait runs out. No await between inspection and increment: admission is atomic on the event loop.
+    """
+    waiting: list = app.setdefault("query_waiters", [])
+
+    def take() -> bool:
+        if app.get("active_queries", 0) >= MAX_QUERY_CONCURRENCY:
+            return False
+        app["active_queries"] = app.get("active_queries", 0) + 1
+        return True
+
+    if not waiting and take():
+        return True
+    if len(waiting) >= QUERY_QUEUE_MAX or QUERY_QUEUE_SECONDS <= 0:
+        return False
+    ticket = object()
+    waiting.append(ticket)
+    started = time.monotonic()
+    log(f"query: queued waiting={len(waiting)} active={app.get('active_queries', 0)}")
+    try:
+        while True:
+            if waiting[0] is ticket and take():
+                log(f"query: admitted after queue_ms={int((time.monotonic() - started) * 1000)}")
+                return True
+            if time.monotonic() - started >= QUERY_QUEUE_SECONDS:
+                log(f"query: queue wait ran out queue_ms={int((time.monotonic() - started) * 1000)}")
+                return False
+            # Slots are also taken and freed by the decision routes, which share the count.
+            await asyncio.sleep(QUERY_QUEUE_POLL_SECONDS)
+    finally:
+        waiting.remove(ticket)
 
 
 async def capabilities(request):

@@ -106,7 +106,7 @@ import {
   bootstrapDefaultSchemas,
   assertDefaultBootstrapComplete,
   ensureSportsSkills,
-  getInstalledSportsSkillsVersion,
+  getInstalledSportsSkillsVersionCached,
   getCachedSchemaVersion,
   DEFAULT_SKILLS,
 } from "./schema.js";
@@ -1813,7 +1813,7 @@ async function ensureDefaultSchemas(): Promise<void> {
   if (installed.length > 0) {
     // Schemas exist — check if sports-skills was upgraded since last cache
     const cachedVersion = getCachedSchemaVersion();
-    const installedVersion = getInstalledSportsSkillsVersion({ pythonPath });
+    const installedVersion = getInstalledSportsSkillsVersionCached({ pythonPath });
     if (installedVersion && cachedVersion && installedVersion !== cachedVersion) {
       console.log(
         pc.dim(`[sportsclaw] sports-skills upgraded (${cachedVersion} → ${installedVersion}). Refreshing schemas...`)
