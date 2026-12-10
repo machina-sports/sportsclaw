@@ -29,3 +29,13 @@ describe("alert copy in the shape of a push notification", () => {
     assert.doesNotMatch(prompt, /from memory/);
   });
 });
+
+describe("voice examples never carry real results", async () => {
+  const { EXAMPLES, VOICE } = await import("../dist/prompts/sections.js");
+  it("marks examples as made up and keeps real recent scores out", () => {
+    assert.match(EXAMPLES, /made up: never reuse them/);
+    for (const real of ["109-91", "91 - 109", "120-119", "47 pontos", "Wembanyama", "Curry"]) {
+      assert.ok(!EXAMPLES.includes(real) && !VOICE.includes(real), real);
+    }
+  });
+});
