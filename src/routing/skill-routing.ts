@@ -13,8 +13,8 @@
  * request survives to the engine as itself.
  *
  * What is never sent: the memory block, the fan profile, tool arguments,
- * credentials and — unless `includeRecentContext` is explicitly true — the
- * recent conversation.
+ * credentials and — unless `includeRecentContext` is explicitly true (or
+ * SPORTSCLAW_ROUTING_RECENT_CONTEXT=true) — the recent user messages.
  */
 
 import { CapabilityRouter, ROUTING_LIMITS, type CapabilityCandidate } from "./capability-router.js";
@@ -159,7 +159,12 @@ export function resolveSkillRoutingSettings(
       ROUTING_LIMITS.defaultMarginThreshold
     ),
     maxSelected,
-    includeRecentContext: config?.includeRecentContext === true,
+    // A short follow-up ("go get it", "only 5 games?") names no sport: without
+    // the last user messages the router advises no data tools at all.
+    includeRecentContext:
+      config?.includeRecentContext !== undefined
+        ? config.includeRecentContext === true
+        : (env.SPORTSCLAW_ROUTING_RECENT_CONTEXT ?? "").trim().toLowerCase() === "true",
     transport: config?.transport,
     env: config?.env,
     diagnostics,

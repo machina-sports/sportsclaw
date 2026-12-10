@@ -163,6 +163,16 @@ describe("routePromptToSkills opt-in boundary", () => {
     assert.deepEqual(settings.diagnostics, []);
   });
 
+  it("sends recent user messages only when the environment or config opts in", () => {
+    assert.equal(resolveSkillRoutingSettings({ env: { SPORTSCLAW_ROUTING_RECENT_CONTEXT: "true" } }).includeRecentContext, true);
+    assert.equal(resolveSkillRoutingSettings({ env: { SPORTSCLAW_ROUTING_RECENT_CONTEXT: "1" } }).includeRecentContext, false);
+    assert.equal(
+      resolveSkillRoutingSettings({ includeRecentContext: false, env: { SPORTSCLAW_ROUTING_RECENT_CONTEXT: "true" } }).includeRecentContext,
+      false,
+      "explicit config wins",
+    );
+  });
+
   it("opts in from the environment as well as from explicit config", () => {
     const fromEnv = resolveSkillRoutingSettings({
       env: { SPORTSCLAW_ROUTING_PROVIDER: "jev", SPORTSCLAW_ROUTING_DATA_POLICY: "cloud_allowed" },

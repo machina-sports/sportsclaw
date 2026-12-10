@@ -528,7 +528,7 @@ export interface SkillRoutingConfig {
   marginThreshold?: number;
   /** Maximum skills one decision may select (1–30). Default: 3. */
   maxSelected?: number;
-  /** Send the recent conversation turns to the decision provider. Default: false. */
+  /** Send the recent user messages to the decision provider. Default: false (SPORTSCLAW_ROUTING_RECENT_CONTEXT=true). */
   includeRecentContext?: boolean;
   /**
    * Exact installed skill tool names the operator approved as public data reads
