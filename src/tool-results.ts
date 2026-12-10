@@ -237,13 +237,17 @@ export function buildResultOverview(resultId: string, value: unknown, totalChars
   const largest = arrays[0];
   const largestRows = resolvePath(value, largest.path) as unknown[];
   const firstRows = largestRows.slice(0, PREVIEW_ROWS);
-  const preview = {
-    path: showPath(largest.path),
-    first_rows: firstRows.map((row, i) => previewRow(row, joinPath(largest.path, i))),
-  };
   // Market quotes go first, so a head-and-tail evidence cut still keeps them,
   // after their coverage: a preview omits rows and fields, so it never shows absence.
   const markets = firstRows.some((row) => isMarketRow(row) || (isPlainObject(row) && isMarketList(row.markets)));
+  const nearest = markets ? undefined : nearestFixtureRows(largestRows);
+  const preview = {
+    path: showPath(largest.path),
+    first_rows: firstRows.map((row, i) => previewRow(row, joinPath(largest.path, i))),
+    // A season schedule's first rows are its oldest games: also show the games around now,
+    // so "last game" and "next game" need no walk back through other tools.
+    ...(nearest ? { rows_nearest_now: nearest.map((i) => previewRow(largestRows[i], joinPath(largest.path, i))) } : {}),
+  };
   const overview = {
     result_id: resultId,
     total_chars: totalChars,
@@ -264,6 +268,24 @@ export function buildResultOverview(resultId: string, value: unknown, totalChars
     ...(markets ? {} : { preview }),
   };
   return JSON.stringify(overview);
+}
+
+/** Fixture rows (start_time or date) around now: the last 3 started and the next 2, by index. */
+export function nearestFixtureRows(rows: unknown[], now = Date.now()): number[] | undefined {
+  if (rows.length <= PREVIEW_ROWS) return undefined;
+  const timed: Array<{ i: number; t: number }> = [];
+  rows.forEach((row, i) => {
+    if (!isPlainObject(row)) return;
+    const raw = row.start_time ?? row.date;
+    const t = typeof raw === "string" ? Date.parse(raw) : NaN;
+    if (!Number.isNaN(t)) timed.push({ i, t });
+  });
+  if (timed.length < rows.length / 2) return undefined;
+  timed.sort((a, b) => a.t - b.t);
+  const split = timed.findIndex((r) => r.t > now);
+  const cut = split === -1 ? timed.length : split;
+  const picked = [...timed.slice(Math.max(0, cut - 3), cut), ...timed.slice(cut, cut + 2)].map((r) => r.i);
+  return picked.length > 0 ? picked : undefined;
 }
 
 // ---------------------------------------------------------------------------

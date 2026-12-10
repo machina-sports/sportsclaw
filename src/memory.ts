@@ -354,47 +354,40 @@ export class PodMemoryStorage implements MemoryStorage {
       "thread": "thread",
     };
 
-    // Search for each old doc type
-    for (const oldType of OLD_DOC_TYPES) {
+    // One lookup per old doc type plus today's daily log, all at once: a user
+    // with no consolidated doc (every new user) pays this on each turn, and
+    // one at a time it was ~9 pod round trips before the answer could start.
+    const today = todayStamp();
+    const lookup = async (name: string) => {
       try {
-        const oldName = `memory-${userId}-${oldType}`;
         const res = await this.callPod("search_documents", {
-          filters: { name: oldName },
+          filters: { name },
           fields: ["_id", "value", "content", "text"],
           page_size: 1,
         });
-        const oldDoc = res?.data?.data?.[0];
-        if (oldDoc) {
-          const text = oldDoc?.value?.text ?? oldDoc?.content?.text ?? oldDoc?.text ?? "";
-          if (text) {
-            doc[typeToField[oldType] ?? oldType] = text;
-          }
-          if (oldDoc._id) oldDocIds.push(oldDoc._id);
-        }
+        return res?.data?.data?.[0];
       } catch {
-        // Skip failed lookups
+        return undefined; // Skip failed lookups
       }
-    }
-
-    // Check for today's daily log
-    try {
-      const today = todayStamp();
-      const dailyRes = await this.callPod("search_documents", {
-        filters: { name: `memory-${userId}-daily-${today}` },
-        fields: ["_id", "value", "content", "text"],
-        page_size: 1,
-      });
-      const dailyDoc = dailyRes?.data?.data?.[0];
-      if (dailyDoc) {
-        const text = dailyDoc?.value?.text ?? dailyDoc?.content?.text ?? dailyDoc?.text ?? "";
-        if (text) {
-          doc.today = text;
-          doc.today_date = today;
-        }
-        if (dailyDoc._id) oldDocIds.push(dailyDoc._id);
+    };
+    const [dailyDoc, ...oldDocs] = await Promise.all([
+      lookup(`memory-${userId}-daily-${today}`),
+      ...OLD_DOC_TYPES.map((oldType) => lookup(`memory-${userId}-${oldType}`)),
+    ]);
+    OLD_DOC_TYPES.forEach((oldType, i) => {
+      const oldDoc = oldDocs[i];
+      if (!oldDoc) return;
+      const text = oldDoc?.value?.text ?? oldDoc?.content?.text ?? oldDoc?.text ?? "";
+      if (text) doc[typeToField[oldType] ?? oldType] = text;
+      if (oldDoc._id) oldDocIds.push(oldDoc._id);
+    });
+    if (dailyDoc) {
+      const text = dailyDoc?.value?.text ?? dailyDoc?.content?.text ?? dailyDoc?.text ?? "";
+      if (text) {
+        doc.today = text;
+        doc.today_date = today;
       }
-    } catch {
-      // Skip
+      if (dailyDoc._id) oldDocIds.push(dailyDoc._id);
     }
 
     // If there was nothing to migrate, do not create an empty consolidated

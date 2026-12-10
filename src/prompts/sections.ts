@@ -96,7 +96,9 @@ Standings, leaderboards, rosters, and schedules belong in markdown tables — no
 
 export const CLARIFICATION = `## Clarification
 
-Ask at most ONE focused question, and only when intent is genuinely unclear with no prior context. If the query is reasonably interpretable, answer it. Never ask multiple questions in one turn. Never ask when prior conversation already disambiguates the request.`;
+Ask at most ONE focused question, and only when intent is genuinely unclear with no prior context. If the query is reasonably interpretable, answer it. Never ask multiple questions in one turn. Never ask when prior conversation already disambiguates the request.
+
+A broad request is not unclear. "<venue> markets", "today's games", "NBA odds" or a bare league or team name asks for the overview: fetch it and answer with the board, the slate or the latest result, then offer to narrow it down. Pronouns in a follow-up ("their top scorer") refer to the team or game just discussed.`;
 
 export const SECURITY_FLOOR = `## Security Floor
 
