@@ -472,6 +472,41 @@ const CHECKER_THINKING_BUDGET = 2_048;
 
 /** What the fact-checker returns when it withholds an answer. */
 const VERIFY_UNAVAILABLE = "I could not verify a reliable answer from the available evidence.";
+/**
+ * The messages without assistant tool-call parts that no tool message answers.
+ * An assistant message left with no parts is dropped. Exported for tests.
+ */
+export function withoutUnansweredToolCalls(messages: Message[]): Message[] {
+  const answered = new Set<string>();
+  for (const msg of messages) {
+    if (msg.role === "assistant" && Array.isArray(msg.content)) {
+      for (const part of msg.content as Array<{ type?: string; toolCallId?: unknown }>) {
+        // Approval requests are answered later; provider-executed calls carry their result here.
+        if ((part?.type === "tool-approval-request" || part?.type === "tool-result") && typeof part.toolCallId === "string") {
+          answered.add(part.toolCallId);
+        }
+      }
+    }
+    if (msg.role !== "tool" || !Array.isArray(msg.content)) continue;
+    for (const part of msg.content as Array<{ type?: string; toolCallId?: unknown }>) {
+      if (part?.type === "tool-result" && typeof part.toolCallId === "string") answered.add(part.toolCallId);
+    }
+  }
+  const out: Message[] = [];
+  for (const msg of messages) {
+    if (msg.role !== "assistant" || !Array.isArray(msg.content)) {
+      out.push(msg);
+      continue;
+    }
+    const parts = (msg.content as Array<{ type?: string; toolCallId?: unknown }>).filter(
+      (part) => part?.type !== "tool-call" || (typeof part.toolCallId === "string" && answered.has(part.toolCallId)),
+    );
+    if (parts.length === msg.content.length) out.push(msg);
+    else if (parts.length > 0) out.push({ ...msg, content: parts } as Message);
+  }
+  return out;
+}
+
 /** One retry when the main loop ends with tool results but no text. */
 const EMPTY_REPLY_NUDGE =
   "You stopped without writing an answer. Using the tool results above, write your final answer to my question now. Do not call tools.";
@@ -6778,8 +6813,12 @@ export class sportsclawEngine {
     // Append the full response messages to our history for multi-turn support
     const turnMessagesStart = this.messages.length;
     this._turnMessagesStart = turnMessagesStart;
-    for (const msg of result.response.messages) {
-      this.messages.push(msg as Message);
+    // A step can end with a tool call that never got a result (e.g. one of two
+    // parallel calls did not run). Providers reject a history with an
+    // unanswered call, which broke the empty-reply retry, the memory write and
+    // the next turn, so such calls are dropped from what is kept.
+    for (const msg of withoutUnansweredToolCalls(result.response.messages as Message[])) {
+      this.messages.push(msg);
     }
 
     if (memoryAfterAnswer) {

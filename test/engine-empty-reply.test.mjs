@@ -97,3 +97,25 @@ describe("empty final reply", () => {
     assert.equal(model.doGenerateCalls.filter(isNudge).length, 1);
   });
 });
+
+describe("withoutUnansweredToolCalls", () => {
+  it("drops a call with no result, keeps answered, approval-pending and provider-executed calls", async () => {
+    const { withoutUnansweredToolCalls } = await import("../dist/engine.js");
+    const kept = withoutUnansweredToolCalls([
+      { role: "assistant", content: [
+        { type: "text", text: "Checking." },
+        { type: "tool-call", toolCallId: "a", toolName: "x", input: {} },
+        { type: "tool-call", toolCallId: "b", toolName: "y", input: {} },
+        { type: "tool-call", toolCallId: "c", toolName: "z", input: {} },
+        { type: "tool-approval-request", approvalId: "ap", toolCallId: "c" },
+        { type: "tool-call", toolCallId: "d", toolName: "web", input: {}, providerExecuted: true },
+        { type: "tool-result", toolCallId: "d", toolName: "web", output: { type: "text", value: "ok" } },
+      ] },
+      { role: "tool", content: [{ type: "tool-result", toolCallId: "a", toolName: "x", output: { type: "text", value: "1" } }] },
+      { role: "assistant", content: [{ type: "tool-call", toolCallId: "e", toolName: "y", input: {} }] },
+    ]);
+    assert.equal(kept.length, 2);
+    assert.deepEqual(kept[0].content.map((p) => p.toolCallId ?? p.type), ["text", "a", "c", "c", "d", "d"]);
+    assert.equal(kept[1].role, "tool");
+  });
+});
