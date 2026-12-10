@@ -1100,6 +1100,8 @@ export function isTruncatedEvidence(snippet: string): boolean {
  * 24k head + tail per source was the largest share of routed tokens.
  */
 const VERIFICATION_EVIDENCE_CHARS = 8_000;
+/** Characters of whole oversized tool outputs a run keeps for number grounding. */
+const FULL_OUTPUT_CHARS = 4_000_000;
 /** A grounding correction ends after this long, and the draft stands. */
 const GROUNDING_CORRECTION_TIMEOUT_MS = 20_000;
 
@@ -1327,6 +1329,11 @@ export class sportsclawEngine {
   private _runMediaTools?: Awaited<ReturnType<typeof createMediaTools>>;
   /** Tool results of the current run as they finish (story_facts_collect reads them mid-run); kept only while media tools are live. */
   private _runToolResults: RunToolResult[] = [];
+  /**
+   * Whole outputs of this run's oversized tool results, which the model saw only as an overview or a
+   * cut: number grounding counts what was fetched, not just what was shown. Bounded by FULL_OUTPUT_CHARS.
+   */
+  private _runFullOutputs: string[] = [];
   /** Prep media jobs (jobs.json "prep": true): they outlive runs; closeMedia() cancels them. */
   private _mediaPrep?: MediaPrep;
 
@@ -2807,6 +2814,7 @@ export class sportsclawEngine {
           const MAX_TOOL_CHARS = TOOL_OUTPUT_CHAR_CAP;
           if (result.content.length > MAX_TOOL_CHARS) {
             const totalChars = result.content.length;
+            this.keepFullOutput(result.content);
             // JSON with rows: keep it whole harness-side and show an overview
             // the model can follow up on with query_tool_result (#176).
             const overview = storeOversizedJson(resultStore, spec.name, result.content);
@@ -5681,6 +5689,7 @@ export class sportsclawEngine {
     }
     this._engineReply = false;
     this._turnMessagesStart = null;
+    this._runFullOutputs = [];
     this._generatedImages = [];
     this._generatedVideos = [];
     this._lastUsage = null;
@@ -7427,8 +7436,17 @@ export class sportsclawEngine {
       ...(callerHistory ?? []).map((h) => h.content),
       ...(this._hostContext ?? []).map((b) => b.content),
       ...this.turnToolResults().map((r) => r.output),
+      ...this._runFullOutputs,
       ...dateSources(this.runTimeZone()),
     ];
+  }
+
+  /** Keeps an oversized output whole for number grounding, while the run's total stays under FULL_OUTPUT_CHARS. */
+  private keepFullOutput(content: string): void {
+    // A tool set built outside a run (tests, hosts calling buildTools directly) has no list yet.
+    const kept = (this._runFullOutputs ??= []);
+    const used = kept.reduce((n, o) => n + o.length, 0);
+    if (used + content.length <= FULL_OUTPUT_CHARS) kept.push(content);
   }
 
   /**
@@ -7498,7 +7516,8 @@ export class sportsclawEngine {
           sourceStatusRule:
             "Each listed value is in the draft but not in the data. Replace it with the value the data gives for the same thing, " +
             "copied exactly; when the data has no value for it, drop it and say plainly that the data does not have it. " +
-            "Never estimate or recall a value from memory.\n",
+            "Never estimate or recall a value from memory. Change nothing else: keep every other sentence, unit and rounding as written, " +
+            "and add no new value, record or fact.\n",
           abortSignal: signal,
         });
         const rewrite = out?.text.trim();

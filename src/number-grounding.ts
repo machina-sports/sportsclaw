@@ -46,18 +46,46 @@ function numbersIn(text: string): Set<string> {
   return new Set(normalize(text).match(/\d+(?:\.\d+)?/g) ?? []);
 }
 
+/** Adds a percent the way an answer writes it: whole (rounded and cut) and to one decimal. */
+function addPercent(known: Set<string>, pct: number): void {
+  known.add(String(Math.round(pct)));
+  known.add(String(Math.floor(pct)));
+  known.add(String(Number(pct.toFixed(1))));
+}
+
 /**
- * A price or probability the data writes as a fraction (0.42, 0.425) is said as a percent or in
- * cents ("42%", "42.5¢", rounded "43%"), so those forms count as evidence too.
+ * Forms an answer writes a data value in without inventing it:
+ * - a decimal rounded to 0, 1 or 2 places (35.857 is said "35.9" or "36");
+ * - a price or probability written as a fraction (0.42, 0.425) said as a percent or in cents
+ *   ("42%", "42.5¢", rounded "43%");
+ * - the implied chance of American odds in the sources (-150 is 60%, +150 is 40%);
+ * - two neighbouring chances with the margin taken out (0.545 and 0.498 are 52.3% and 47.7%).
  */
-function percentForms(known: Set<string>): void {
+function derivedForms(known: Set<string>, sourceText: string): void {
   for (const token of [...known]) {
-    const m = /^0\.(\d{1,3})$/.exec(token);
-    if (!m) continue;
-    const pct = Number(token) * 100;
-    known.add(String(Math.round(pct)));
-    known.add(String(Math.floor(pct)));
-    known.add(String(Number(pct.toFixed(1))));
+    if (!token.includes(".")) continue;
+    const value = Number(token);
+    for (const places of [0, 1, 2]) known.add(String(Number(value.toFixed(places))));
+    if (/^0\.\d{1,3}$/.test(token)) addPercent(known, value * 100);
+  }
+  const fromOdds: number[] = [];
+  for (const m of sourceText.matchAll(/(?<![\w.])([+-]?)(\d{3,5})(?:\.0+)?(?![\d.])/g)) {
+    const odds = Number(m[2]);
+    // A bare number is odds only next to an "american" or "odds" key; a signed one always.
+    if (odds < 100 || (!m[1] && !/(?:american|odds|moneyline)"?\s*:\s*"?$/i.test(sourceText.slice(Math.max(0, (m.index ?? 0) - 16), m.index)))) continue;
+    const chance = m[1] === "-" ? odds / (odds + 100) : 100 / (odds + 100);
+    addPercent(known, chance * 100);
+    fromOdds.push(chance);
+  }
+  // Two sides' chances with the bookmaker's margin taken out (each over the pair's total), from
+  // fractions or odds that stand next to each other in the data, as a game's two sides do.
+  const fractions = [...sourceText.matchAll(/(?<![\d.])0?\.\d{2,}(?![\d.])/g)].map((m) => Number(m[0])).filter((p) => p > 0 && p < 1);
+  for (const list of [fractions, fromOdds]) {
+    for (let i = 0; i + 1 < list.length; i++) {
+      const [p, q] = [list[i], list[i + 1]];
+      addPercent(known, (p / (p + q)) * 100);
+      addPercent(known, (q / (p + q)) * 100);
+    }
   }
 }
 
@@ -66,10 +94,13 @@ const SCORELINE = /(?<![\d.:\/–—-])(\d{1,3})\s?[-–—]\s?(\d{1,3})(?![\d:\
 /** How far apart, in characters of one source, a scoreline's two numbers may stand and still be one result. */
 const SCORELINE_WINDOW = 1_500;
 
-/** The scorelines of a normalized text with at least one number of two or more digits (2-1 is everywhere). */
+/**
+ * The scorelines of a normalized text whose two numbers both have two or more digits. One-digit sides
+ * ("2-1", a "20-5" record) are everywhere in the data, so their pairing proves nothing.
+ */
 function scorelinesIn(text: string): Array<{ line: string; a: string; b: string }> {
   return [...text.matchAll(SCORELINE)]
-    .filter((m) => m[1].length >= 2 || m[2].length >= 2)
+    .filter((m) => m[1].length >= 2 && m[2].length >= 2)
     .map((m) => ({ line: `${m[1]}-${m[2]}`, a: m[1], b: m[2] }));
 }
 
@@ -123,8 +154,9 @@ const CLOCK = /(?<![\d:])\d{1,2}:\d{2}(?::\d{2})?(?![\d:])/g;
  * bare number: the minute is not evidence for a score.
  */
 export function unsupportedNumbers(answer: string, sources: readonly string[], times: readonly string[] = []): string[] {
-  const known = numbersIn(sources.join("\n"));
-  percentForms(known);
+  const sourceText = sources.join("\n");
+  const known = numbersIn(sourceText);
+  derivedForms(known, sourceText);
   const text = normalize(answer);
   // The margin of a scoreline the answer writes from known numbers ("Up 19 (MEM 65 - 84 SAS)") is arithmetic, not a new fact.
   const margins = new Set(scorelinesIn(text)
