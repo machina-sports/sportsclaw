@@ -472,6 +472,9 @@ const CHECKER_THINKING_BUDGET = 2_048;
 
 /** What the fact-checker returns when it withholds an answer. */
 const VERIFY_UNAVAILABLE = "I could not verify a reliable answer from the available evidence.";
+/** One retry when the main loop ends with tool results but no text. */
+const EMPTY_REPLY_NUDGE =
+  "You stopped without writing an answer. Using the tool results above, write your final answer to my question now. Do not call tools.";
 const DEFAULT_TIME_ZONE = "America/Los_Angeles";
 const HOST_TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/;
 /** Providers that can take RunOptions.media. */
@@ -6834,6 +6837,41 @@ export class sportsclawEngine {
       );
       if (extractedText) {
         finalText = extractedText;
+      }
+    }
+
+    // Some models end a turn of tool calls with no text at all. Ask once more for
+    // the answer from the results already in the history, with tools off.
+    if (
+      !finalText?.trim() &&
+      stepCount > 0 &&
+      stepCount < this.config.maxTurns &&
+      !(artifact && !artifact.denied) &&
+      !options?.abortSignal?.aborted
+    ) {
+      try {
+        const opts = buildProviderOptions(this.config.provider, this.config.thinkingBudget);
+        const retry = await generate({ purpose: "chat" }, {
+          model: this.mainModel,
+          ...this.samplingOptions(),
+          system: mainSystem,
+          messages: [...this.messages, { role: "user", content: EMPTY_REPLY_NUDGE }],
+          tools: callTools,
+          toolChoice: "none",
+          abortSignal: options?.abortSignal,
+          maxOutputTokens: budgets.main,
+          ...(opts ? { providerOptions: opts } : {}),
+        });
+        this.notePass("main", usageOf(retry));
+        if (retry.text?.trim()) {
+          finalText = retry.text;
+          this.messages.push({ role: "assistant", content: retry.text } as Message);
+        }
+        if (this.config.verbose) {
+          console.error(`[sportsclaw] empty final reply; retry ${retry.text?.trim() ? "answered" : "was empty too"}`);
+        }
+      } catch (err) {
+        if (this.config.verbose) console.error(`[sportsclaw] empty-reply retry failed: ${(err as Error).message}`);
       }
     }
 
