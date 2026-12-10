@@ -1265,6 +1265,8 @@ export class sportsclawEngine {
   private _turnMessagesStart?: number | null;
   /** The memory write the last turn started after its answer; the next turn waits for it. */
   private _deferredMemory: Promise<void> | null = null;
+  /** A fact-check running after its answer was returned (SPORTSCLAW_EVIDENCE_CHECK=background). */
+  private _backgroundCheck: Promise<void> | null = null;
   /** The memory write the current turn prepared; runExclusive starts it with the final history. */
   private _memoryWrite: ((messages: Message[]) => Promise<unknown>) | null = null;
   /** IANA zone for this run (RunOptions.timeZone, else the configured one). */
@@ -1913,6 +1915,10 @@ export class sportsclawEngine {
     params: Parameters<sportsclawEngine["validateResponseEvidence"]>[0],
     artifact?: ArtifactRun,
   ): Promise<string> {
+    if (this.backgroundCheckAllowed(params, artifact)) {
+      this.startBackgroundCheck(params);
+      return params.draft;
+    }
     const notes: { unverified?: boolean; firstDraft?: string; flagged?: string[]; artifactSha256?: string; repair?: ArtifactOutput } = {};
     this._verifyNotes = notes;
     // The candidate document is judged with the prose, never as source evidence;
@@ -1954,6 +1960,49 @@ export class sportsclawEngine {
       if (/^(?:```html|<!doctype\s+html|<html\b)/i.test(out.trim())) return ARTIFACT_PREPARED_TEXT;
     }
     return out;
+  }
+
+  /**
+   * SPORTSCLAW_EVIDENCE_CHECK=background: when the check can only flag (the
+   * generative checker with action "retain", no public-data pool, no report,
+   * some tool output), the answer is returned at once and the check runs after
+   * it, for the trace and the log. Everything else waits for the check.
+   */
+  private backgroundCheckAllowed(
+    params: Parameters<sportsclawEngine["validateResponseEvidence"]>[0],
+    artifact?: ArtifactRun,
+  ): boolean {
+    if ((process.env.SPORTSCLAW_EVIDENCE_CHECK ?? "").trim().toLowerCase() !== "background") return false;
+    const settings = resolveEvidenceVerifierSettings(this.config.evidenceVerifier);
+    return settings.provider === "generative" && settings.generativeAction === "retain" &&
+      settings.diagnostics.length === 0 && !this.publicDataMode() && !artifact &&
+      params.artifactHtml === undefined && !params.correctionAttempted && params.toolOutputs.length > 0 &&
+      !params.abortSignal?.aborted;
+  }
+
+  private startBackgroundCheck(params: Parameters<sportsclawEngine["validateResponseEvidence"]>[0]): void {
+    const trace = this._lastRunTrace;
+    const started = Date.now();
+    this._backgroundCheck = (async () => {
+      const notes: NonNullable<sportsclawEngine["_verifyNotes"]> = {};
+      this._verifyNotes = notes;
+      let outcome: VerificationOutcome = "kept";
+      try {
+        // The caller already has the answer: its deadline no longer applies, a bound of our own does.
+        const out = await this.validateResponseEvidence({ ...params, abortSignal: AbortSignal.timeout(60_000) });
+        outcome = out !== params.draft ? "unverified" : notes.flagged ? "flagged" : notes.unverified ? "unverified" : "kept";
+      } catch {
+        outcome = "unverified";
+      } finally {
+        this._verifyNotes = undefined;
+        this._backgroundCheck = null;
+      }
+      if (trace) trace.verification = { outcome, ...(notes.flagged ? { flaggedClaims: notes.flagged } : {}) };
+      console.error(
+        `[sportsclaw] evidence check after the answer: ${outcome}` +
+        `${notes.flagged ? ` (${notes.flagged.length} flagged)` : ""} in ${Date.now() - started} ms`,
+      );
+    })();
   }
 
   /**
@@ -5295,8 +5344,9 @@ export class sportsclawEngine {
    * retry replaces the first attempt in the conversation.
    */
   private async runExclusive(userPrompt: string, options?: RunOptions): Promise<string> {
-    // Two turns never write memory at the same time.
+    // Two turns never write memory at the same time, and a background check never overlaps the next turn.
     if (this._deferredMemory) await this._deferredMemory;
+    if (this._backgroundCheck) await this._backgroundCheck;
     const answer = await this.runExclusiveAnswer(userPrompt, options);
     const write = this._memoryWrite;
     this._memoryWrite = null;
@@ -5363,9 +5413,10 @@ export class sportsclawEngine {
 
   /** Waits, at most `timeoutMs`, for the memory write started after the last answer. A one-shot process calls it before exiting. */
   async settleDeferredMemory(timeoutMs = 60_000): Promise<void> {
-    if (!this._deferredMemory) return;
+    const pending = [this._deferredMemory, this._backgroundCheck].filter((p): p is Promise<void> => p !== null);
+    if (pending.length === 0) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([this._deferredMemory, new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs); })]);
+    await Promise.race([Promise.all(pending), new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs); })]);
     clearTimeout(timer);
   }
 
