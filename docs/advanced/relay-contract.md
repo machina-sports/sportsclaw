@@ -22,7 +22,11 @@ change MCP allowlists, grant write access, or bypass operator approvals.
 Queries accept a nonempty prompt of at most 20,000 characters. `timeout` must be
 an integer from 1 through `RELAY_MAX_QUERY_TIMEOUT` (default 300 seconds).
 `RELAY_TIMEOUT` defaults to 180 seconds. `RELAY_MAX_QUERY_CONCURRENCY` defaults
-to 4; excess requests return 429 immediately without launching a child. Limits
+to 4. Past it, a query waits in line, first come first served, for a free slot:
+at most `RELAY_QUERY_QUEUE_MAX` (default 16) wait, each for at most
+`RELAY_QUERY_QUEUE_SECONDS` (default 45). A full line or a wait that runs out
+returns 429 without launching a child; 0 for either setting restores the
+immediate 429. The wait counts toward the caller's own deadline. Limits
 are per relay instance, not distributed quotas. Responses are bounded to 32 MiB;
 stderr is concurrently drained with only 64 KiB retained internally. Cancellation
 or timeout kills the isolated subprocess group and reaps its leader. Remote work
