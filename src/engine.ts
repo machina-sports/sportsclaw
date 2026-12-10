@@ -527,17 +527,43 @@ function validTimeZone(zone: string): string {
 /** The evidence gate's deterministic reply when it cannot rewrite a draft that leaned on failed tools. */
 const EVIDENCE_GATE_FALLBACK = "I can’t verify that cleanly right now. Ask me again in a minute and I’ll rerun it.";
 
+/** Default step after which the model is asked to batch its remaining calls (SPORTSCLAW_STEP_NUDGE_AT; 0 turns it off). */
+export const DEFAULT_STEP_NUDGE_AT = 8;
+
+export function stepNudgeAt(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.SPORTSCLAW_STEP_NUDGE_AT?.trim();
+  if (!raw) return DEFAULT_STEP_NUDGE_AT;
+  const value = Number(raw);
+  return Number.isInteger(value) && value >= 0 ? value : DEFAULT_STEP_NUDGE_AT;
+}
+
 /**
  * Near the turn limit, tell the model to finish; on the last step, take the
  * tools away so it answers. Long loops otherwise ended with no reply at the
  * limit (Sports Agent Bench v1.1: 18 of a bare loop's 25 misses on 3.8-flash).
+ *
+ * Before that, from step `nudgeAt` on, ask it to batch what it still needs:
+ * slow answers came from 20+ steps of one call each (a scoreboard walked day
+ * by day, a game log fetched player by player), not from slow tools.
  */
 export function wrapUpStep(
   stepNumber: number,
   maxTurns: number,
-  system: string
+  system: string,
+  nudgeAt: number = stepNudgeAt(),
 ): { system: string; toolChoice?: "none" } | undefined {
-  if (maxTurns < 4 || stepNumber < maxTurns - 2) return undefined;
+  if (maxTurns < 4) return undefined;
+  if (stepNumber < maxTurns - 2) {
+    if (nudgeAt <= 0 || stepNumber < nudgeAt) return undefined;
+    return {
+      system:
+        system +
+        "\n\n## Step budget\n\n" +
+        `You have already used ${stepNumber} tool steps on this question. Stop going one date, game or player at a time: ` +
+        "make every call you still need together in this one step (they run in parallel), then answer from what you have. " +
+        "A game's summary already carries each player's line; do not fetch game logs player by player for one game.",
+    };
+  }
   const last = stepNumber >= maxTurns - 1;
   return {
     system:

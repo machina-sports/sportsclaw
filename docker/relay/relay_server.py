@@ -1432,15 +1432,48 @@ async def _warm_mcp_cache(app: web.Application) -> None:
         await asyncio.sleep(MCP_WARM_SECONDS)
 
 
+# Seconds between prediction-market warm-ups (0, the default, turns them off).
+# Each tool call is a new process, so the data package keeps venue responses in
+# a disk cache shared by every process on the pod. A day's slate read fills
+# it (venue catalogs, events, prices), so the first odds question on a pod does
+# not pay a cold crawl of every venue. The cache TTLs are short (about 1-2 min
+# for events), so the interval should be too.
+MARKETS_WARM_SECONDS = int(os.environ.get("RELAY_MARKETS_WARM_SECONDS", "0"))
+MARKETS_WARM_SPORTS = [
+    s.strip().lower() for s in os.environ.get("RELAY_MARKETS_WARM_SPORTS", "nba").split(",")
+    if re.fullmatch(r"[a-z]{2,12}", s.strip().lower())
+]
+
+
+async def _warm_markets_cache(app: web.Application) -> None:
+    python = os.environ.get("PYTHON_PATH") or "python3"
+    while True:
+        for sport in MARKETS_WARM_SPORTS:
+            started = time.monotonic()
+            try:
+                _stdout, _stderr, code = await buffered(
+                    [python, "-m", "sports_skills", "markets", "get_todays_markets", f"--sport={sport}"],
+                    _build_env(), 90)
+                log(f"markets warm: sport={sport} exit={code} ms={int((time.monotonic() - started) * 1000)}")
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # A failed warm-up only means the next question reads cold.
+                log(f"markets warm: sport={sport} failed ({type(e).__name__})")
+        await asyncio.sleep(MARKETS_WARM_SECONDS)
+
+
 async def _start_mcp_warm(app: web.Application) -> None:
     if MCP_WARM_SECONDS > 0:
         app["mcp_warm"] = asyncio.create_task(_warm_mcp_cache(app))
+    if MARKETS_WARM_SECONDS > 0 and MARKETS_WARM_SPORTS:
+        app["markets_warm"] = asyncio.create_task(_warm_markets_cache(app))
 
 
 async def _stop_mcp_warm(app: web.Application) -> None:
-    task = app.get("mcp_warm")
-    if task is not None:
-        task.cancel()
+    for name in ("mcp_warm", "markets_warm"):
+        task = app.get(name)
+        if task is not None:
+            task.cancel()
 
 
 def create_app() -> web.Application:

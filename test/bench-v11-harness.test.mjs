@@ -51,8 +51,8 @@ test("a path to an object returns the object (e.g. a summary's game_info)", () =
 });
 
 test("wrapUpStep: a note two steps before the limit, tools off on the last step, nothing before", () => {
-  assert.equal(wrapUpStep(0, 25, "S"), undefined);
-  assert.equal(wrapUpStep(22, 25, "S"), undefined);
+  assert.equal(wrapUpStep(0, 25, "S", 0), undefined);
+  assert.equal(wrapUpStep(22, 25, "S", 0), undefined);
   const near = wrapUpStep(23, 25, "S");
   assert.match(near.system, /^S\n\n## Turn limit\n\nYou have one tool step left/);
   assert.equal(near.toolChoice, undefined);
@@ -60,6 +60,24 @@ test("wrapUpStep: a note two steps before the limit, tools off on the last step,
   assert.equal(last.toolChoice, "none");
   assert.match(last.system, /last step and tools are off: answer now/);
   assert.equal(wrapUpStep(2, 3, "S"), undefined, "tiny budgets are left alone");
+});
+
+test("wrapUpStep: from the nudge step on, asks to batch the remaining calls; tools stay on", () => {
+  assert.equal(wrapUpStep(7, 25, "S", 8), undefined);
+  const nudge = wrapUpStep(8, 25, "S", 8);
+  assert.match(nudge.system, /^S\n\n## Step budget\n\nYou have already used 8 tool steps/);
+  assert.match(nudge.system, /together in this one step/);
+  assert.equal(nudge.toolChoice, undefined);
+  assert.match(wrapUpStep(23, 25, "S", 8).system, /## Turn limit/, "the turn limit note wins near the end");
+  assert.equal(wrapUpStep(12, 25, "S", 0), undefined, "0 turns the nudge off");
+});
+
+test("stepNudgeAt reads SPORTSCLAW_STEP_NUDGE_AT, default 8", async () => {
+  const { stepNudgeAt } = await import("../dist/engine.js");
+  assert.equal(stepNudgeAt({}), 8);
+  assert.equal(stepNudgeAt({ SPORTSCLAW_STEP_NUDGE_AT: "0" }), 0);
+  assert.equal(stepNudgeAt({ SPORTSCLAW_STEP_NUDGE_AT: "5" }), 5);
+  assert.equal(stepNudgeAt({ SPORTSCLAW_STEP_NUDGE_AT: "x" }), 8);
 });
 
 test("the main loop passes prepareStep with wrapUpStep (source check)", () => {
