@@ -406,6 +406,92 @@ const JEV_WIRE: DecisionWire = {
   },
 };
 
+// ---------------------------------------------------------------------------
+// Vercel AI Gateway route
+// ---------------------------------------------------------------------------
+
+/**
+ * Fixed HTTPS endpoint: AI Gateway's TypeSafe-compatible decision API. It takes
+ * the TypeSafe request shape for any decision model the gateway serves.
+ */
+export const GATEWAY_DECISIONS_ENDPOINT = "https://ai-gateway.vercel.sh/typesafe/v1/systemone";
+
+/** Gateway creator prefix per decision provider: jev-1.14.0 -> typesafe-ai/jev-1.14.0. */
+const GATEWAY_CREATOR: Record<DecisionProviderName, string> = {
+  jev: "typesafe-ai",
+  gemini: "google",
+};
+
+const GATEWAY_DECISION_MODEL = /^[a-z0-9][a-z0-9._-]*\/[A-Za-z0-9._-]+$/;
+
+/** @internal The gateway route for a call, when the env asks for the gateway and holds its key. */
+export interface GatewayDecisionRoute {
+  wire: DecisionWire;
+  model: string;
+}
+
+/**
+ * Decisions follow the engine's model routing: with SPORTSCLAW_LLM_GATEWAY=vercel
+ * or SPORTSCLAW_PROVIDER=gateway, and AI_GATEWAY_API_KEY set, every decision
+ * client sends its request to AI Gateway instead of its own service. The model
+ * keeps its identity under the gateway's creator prefix, unless
+ * SPORTSCLAW_GATEWAY_DECISION_MODEL names one model for all. Error fallbacks come
+ * from SPORTSCLAW_GATEWAY_DECISION_FALLBACK_MODELS ("creator/model", comma list).
+ * Media is not sent on this route: such a request is refused as media_unsupported.
+ */
+export function gatewayDecisionRoute(
+  base: Pick<DecisionWire, "provider">,
+  model: string,
+  env: Record<string, string | undefined>
+): GatewayDecisionRoute | undefined {
+  const wanted =
+    (env.SPORTSCLAW_LLM_GATEWAY ?? "").trim().toLowerCase() === "vercel" ||
+    (env.SPORTSCLAW_PROVIDER ?? "").trim().toLowerCase() === "gateway";
+  if (!wanted || !env.AI_GATEWAY_API_KEY?.trim()) return undefined;
+  // One model for every gateway decision, when set; otherwise the client's own, prefixed.
+  const forced = env.SPORTSCLAW_GATEWAY_DECISION_MODEL?.trim();
+  const primary =
+    forced && GATEWAY_DECISION_MODEL.test(forced)
+      ? forced
+      : model.includes("/")
+        ? model
+        : `${GATEWAY_CREATOR[base.provider]}/${model}`;
+  const fallbacks: string[] = [];
+  for (const raw of (env.SPORTSCLAW_GATEWAY_DECISION_FALLBACK_MODELS ?? "").split(",")) {
+    const id = raw.trim();
+    if (GATEWAY_DECISION_MODEL.test(id) && id !== primary && !fallbacks.includes(id)) fallbacks.push(id);
+  }
+  const wire: DecisionWire = {
+    provider: base.provider,
+    endpoint: GATEWAY_DECISIONS_ENDPOINT,
+    credentialEnv: ["AI_GATEWAY_API_KEY"],
+    headers: (apiKey) => ({ authorization: `Bearer ${apiKey}` }),
+    body(requested, snapshot) {
+      if (snapshot.media.length > 0) throw new DecisionError("media_unsupported");
+      return {
+        model: requested,
+        state: snapshot.state,
+        questions: snapshot.payload,
+        ...(fallbacks.length > 0 ? { providerOptions: { gateway: { models: fallbacks } } } : {}),
+      };
+    },
+    read(text, snapshot, requested) {
+      const parsed = parseResponseRecord(text);
+      if (typeof parsed.model !== "string") throw new DecisionError("malformed_response");
+      // The gateway names the fallback model when a fallback answered.
+      if (parsed.model !== requested && !fallbacks.includes(parsed.model)) {
+        throw new DecisionError("model_mismatch");
+      }
+      return {
+        model: parsed.model,
+        answers: validateAnswers(parsed.answers, snapshot),
+        usage: readUsage(parsed.usage, "input_tokens", "output_tokens"),
+      };
+    },
+  };
+  return { wire, model: primary };
+}
+
 export class JevDecisionClient implements DecisionProvider {
   readonly provider = "jev";
   readonly dataPolicy: DecisionDataPolicy;
@@ -435,12 +521,17 @@ export class JevDecisionClient implements DecisionProvider {
 
 /** @internal One decision call over a provider's wire. */
 export async function runDecision(
-  wire: DecisionWire,
+  serviceWire: DecisionWire,
   settings: DecisionSettings,
   request: DecisionRequest,
   options: DecisionCallOptions
 ): Promise<DecisionResult> {
   const startedAt = Date.now();
+  // Resolved at call time and never persisted, logged or put in a receipt.
+  const env = settings.env ?? process.env;
+  const route = gatewayDecisionRoute(serviceWire, settings.model, env);
+  const wire = route?.wire ?? serviceWire;
+  const model = route?.model ?? settings.model;
   let questionCount = 0;
   let kindCounts: DecisionKindCounts = { choice: 0, score: 0, noul: 0 };
   let images = 0;
@@ -453,7 +544,7 @@ export async function runDecision(
       provider: wire.provider,
       status,
       reasonCode,
-      requestedModel: settings.model,
+      requestedModel: model,
       model: undefined,
       latencyMs: Date.now() - startedAt,
       questionCount,
@@ -485,7 +576,7 @@ export async function runDecision(
 
   let body: string;
   try {
-    body = JSON.stringify(wire.body(settings.model, snapshot));
+    body = JSON.stringify(wire.body(model, snapshot));
   } catch (err) {
     return refuse("blocked", err instanceof DecisionError ? err.reasonCode : "invalid_request");
   }
@@ -495,8 +586,6 @@ export async function runDecision(
     return refuse("blocked", "request_too_large");
   }
 
-  // Resolved at call time and never persisted, logged or put in a receipt.
-  const env = settings.env ?? process.env;
   const apiKey = wire.credentialEnv.map((name) => env[name]?.trim()).find((key) => key);
   if (!apiKey) return refuse("blocked", "missing_credential");
 
@@ -525,16 +614,16 @@ export async function runDecision(
     if (res.status === 429) throw new DecisionError("rate_limited");
     if (!res.ok) throw new DecisionError((await refusalOf(wire, res)) ?? "upstream_error");
 
-    const validated = wire.read(await readBounded(res), snapshot, settings.model);
+    const validated = wire.read(await readBounded(res), snapshot, model);
     return {
       ok: true,
-      model: validated.model ?? settings.model,
+      model: validated.model ?? model,
       answers: validated.answers,
       receipt: {
         provider: wire.provider,
         status: "answered",
         reasonCode: "answered",
-        requestedModel: settings.model,
+        requestedModel: model,
         model: validated.model,
         latencyMs: Date.now() - startedAt,
         questionCount,

@@ -12,6 +12,7 @@ import { describe, it } from "node:test";
 import {
   DECISION_LIMITS,
   DEFAULT_JEV_MODEL,
+  GATEWAY_DECISIONS_ENDPOINT,
   JEV_ENDPOINT,
   JevDecisionClient,
 } from "../dist/decision-client.js";
@@ -964,5 +965,72 @@ describe("video on a provider that cannot watch it", () => {
     const result = await client(transport, { env: trapEnv() }).decide({ state: STATE, questions: mixedQuestions(), media });
     assert.equal(result.reasonCode, "media_unsupported");
     assert.equal(calls.length, 0);
+  });
+});
+
+describe("AI Gateway route", () => {
+  const gatewayEnv = (extra = {}) => ({
+    SPORTSCLAW_LLM_GATEWAY: "vercel",
+    AI_GATEWAY_API_KEY: "gw-key",
+    TYPESAFE_API_KEY: "direct-key",
+    ...extra,
+  });
+
+  it("sends Jev to the gateway's TypeSafe endpoint with the gateway key and prefixed model", async () => {
+    const { transport, calls } = recorder(() => jsonResponse(nativeBody({ model: `typesafe-ai/${DEFAULT_JEV_MODEL}` })));
+    const result = await client(transport, { env: gatewayEnv() }).decide({ state: STATE, questions: mixedQuestions() });
+    assert.equal(result.ok, true);
+    assert.equal(calls[0].url, GATEWAY_DECISIONS_ENDPOINT);
+    assert.equal(calls[0].init.headers.authorization, "Bearer gw-key");
+    assert.equal(calls[0].body.model, `typesafe-ai/${DEFAULT_JEV_MODEL}`);
+    assert.equal(calls[0].body.providerOptions, undefined);
+    assert.equal(result.receipt.requestedModel, `typesafe-ai/${DEFAULT_JEV_MODEL}`);
+  });
+
+  it("also turns on with SPORTSCLAW_PROVIDER=gateway, and stays direct without the gateway key", async () => {
+    const on = recorder(() => jsonResponse(nativeBody({ model: `typesafe-ai/${DEFAULT_JEV_MODEL}` })));
+    await client(on.transport, { env: { SPORTSCLAW_PROVIDER: "gateway", AI_GATEWAY_API_KEY: "gw-key" } })
+      .decide({ state: STATE, questions: mixedQuestions() });
+    assert.equal(on.calls[0].url, GATEWAY_DECISIONS_ENDPOINT);
+    const off = recorder(() => jsonResponse(nativeBody()));
+    await client(off.transport, { env: { SPORTSCLAW_LLM_GATEWAY: "vercel", TYPESAFE_API_KEY: "direct-key" } })
+      .decide({ state: STATE, questions: mixedQuestions() });
+    assert.equal(off.calls[0].url, JEV_ENDPOINT);
+  });
+
+  it("forced model and fallbacks: accepts an answer from a configured fallback only", async () => {
+    const env = gatewayEnv({
+      SPORTSCLAW_GATEWAY_DECISION_MODEL: "typesafe-ai/jev-1.14.0",
+      SPORTSCLAW_GATEWAY_DECISION_FALLBACK_MODELS: "google/gemini-decision-1, bad id, typesafe-ai/jev-1.14.0",
+    });
+    const ok = recorder(() => jsonResponse(nativeBody({ model: "google/gemini-decision-1" })));
+    const r1 = await client(ok.transport, { env }).decide({ state: STATE, questions: mixedQuestions() });
+    assert.equal(ok.calls[0].body.model, "typesafe-ai/jev-1.14.0");
+    assert.deepEqual(ok.calls[0].body.providerOptions, { gateway: { models: ["google/gemini-decision-1"] } });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.model, "google/gemini-decision-1");
+    const bad = recorder(() => jsonResponse(nativeBody({ model: "someone/else" })));
+    const r2 = await client(bad.transport, { env }).decide({ state: STATE, questions: mixedQuestions() });
+    assert.equal(r2.ok, false);
+    assert.equal(r2.reasonCode, "model_mismatch");
+  });
+
+  it("maps the Gemini client to google/ and refuses media on the gateway", async () => {
+    const { GeminiDecisionClient } = await import("../dist/gemini-decision-client.js");
+    const { transport, calls } = recorder(() => jsonResponse(nativeBody({ model: "google/gemini-decision-1" })));
+    const gemini = new GeminiDecisionClient({ dataPolicy: "cloud_allowed", transport, env: gatewayEnv() });
+    const r = await gemini.decide({ state: STATE, questions: mixedQuestions() });
+    assert.equal(r.ok, true);
+    assert.equal(calls[0].url, GATEWAY_DECISIONS_ENDPOINT);
+    assert.equal(calls[0].body.model, "google/gemini-decision-1");
+    assert.equal(calls[0].body.questions.has_injuries.type, "noul");
+    const media = await gemini.decide({
+      state: STATE,
+      questions: mixedQuestions(),
+      media: [{ kind: "image", data: "iVBORw0KGgo=", mimeType: "image/png" }],
+    });
+    assert.equal(media.ok, false);
+    assert.equal(media.reasonCode, "media_unsupported");
+    assert.equal(calls.length, 1);
   });
 });

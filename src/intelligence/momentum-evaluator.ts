@@ -63,6 +63,7 @@ export const DEFAULT_EVALUATOR_MODELS: Record<LLMProvider, string> = {
   "azure-foundry": "gpt-5.4-mini",
   // Server-defined model ids: an explicit evaluatorModel is required.
   "openai-compatible": "",
+  gateway: "zai/glm-5.3",
 };
 
 export interface EvaluatorConfig {

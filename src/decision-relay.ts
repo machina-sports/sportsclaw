@@ -143,11 +143,13 @@ export async function runDecision(
       model: DEFAULT_JEV_MODEL,
       timeoutMs: RELAY_TIMEOUT_MS,
       transport: options.transport,
-      // Only the decision credential is visible to the client: no other
-      // provider key in this process's environment can be forwarded.
-      env: Object.defineProperty({}, "TYPESAFE_API_KEY", {
-        get: () => env.TYPESAFE_API_KEY,
-      }),
+      // Only the decision credentials and the gateway route switches are
+      // visible to the client: no other provider key in this process's
+      // environment can be forwarded.
+      env: Object.defineProperties(
+        {},
+        Object.fromEntries(DECISION_RELAY_ENV.map((name) => [name, { get: () => env[name], enumerable: true }])),
+      ),
     });
     const result = await decide({ purpose: "decision_relay" }, client, request, {
       abortSignal: options.abortSignal,
@@ -159,6 +161,16 @@ export async function runDecision(
     return refuse("invalid_request", elapsed());
   }
 }
+
+/** The env names the relay's decision client may read. */
+const DECISION_RELAY_ENV = [
+  "TYPESAFE_API_KEY",
+  "AI_GATEWAY_API_KEY",
+  "SPORTSCLAW_LLM_GATEWAY",
+  "SPORTSCLAW_PROVIDER",
+  "SPORTSCLAW_GATEWAY_DECISION_MODEL",
+  "SPORTSCLAW_GATEWAY_DECISION_FALLBACK_MODELS",
+] as const;
 
 /** Read stdin with a hard byte cap, so an oversized body is never buffered. */
 async function readStdin(): Promise<string | undefined> {

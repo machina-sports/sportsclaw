@@ -122,6 +122,7 @@ export const PROVIDER_ENV: Record<LLMProvider, string> = {
   google: "GOOGLE_GENERATIVE_AI_API_KEY",
   "azure-foundry": "AZURE_FOUNDRY_API_KEY",
   "openai-compatible": "OPENAI_COMPATIBLE_API_KEY",
+  gateway: "AI_GATEWAY_API_KEY",
 };
 
 export const ASCII_LOGO = `
@@ -930,6 +931,7 @@ async function configureProvider(savedConfig: CLIConfig): Promise<{
       { value: "google", label: "Google", hint: hasApiKey(savedConfig, "google") ? "Gemini · authenticated" : "Gemini" },
       { value: "azure-foundry", label: "Azure Foundry", hint: hasApiKey(savedConfig, "azure-foundry") ? "Microsoft Foundry / Azure OpenAI · authenticated" : "Microsoft Foundry / Azure OpenAI" },
       { value: "openai-compatible", label: "OpenAI-compatible server", hint: hasApiKey(savedConfig, "openai-compatible") ? "NIM, vLLM, Ollama, ... · configured" : "NIM, vLLM, Ollama, any Chat Completions server" },
+      { value: "gateway", label: "Vercel AI Gateway", hint: hasApiKey(savedConfig, "gateway") ? "every model, one key · authenticated" : "every model, one key" },
     ],
     initialValue: savedConfig.provider || undefined,
   });
