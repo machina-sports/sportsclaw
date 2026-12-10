@@ -51,8 +51,10 @@ RUN python3 -c "import sys; assert sys.version_info >= (3, 10), f'Python too old
 # tool catalogs. Override with --build-arg SPORTS_SKILLS_VERSION=x.y.z.
 # The schema bootstrap below requires every default skill, so this must be a
 # release that ships them all: `mma` first appears in 0.42.0. 0.43.0 adds
-# polymarket `resolve_us_market`, used for Polymarket US links.
-ARG SPORTS_SKILLS_VERSION=0.43.0
+# polymarket `resolve_us_market`, used for Polymarket US links. 0.45.3 is the
+# release the relay runs: lazy sport imports, the stats.nba.com cool-down, soccer
+# season totals and venue searches shared across processes.
+ARG SPORTS_SKILLS_VERSION=0.45.3
 # [all] brings every skill's own dependencies (FastF1, the nflverse readers, ...).
 # Without them the engine's start-up check finds F1 missing and tries a repair.
 RUN pip install --no-cache-dir "sports-skills[all]==${SPORTS_SKILLS_VERSION}" aiohttp
