@@ -116,7 +116,7 @@ export interface SystemPromptContext {
    * "withhold", the Current Turn section adds the grounded-figures rule; "off",
    * "flag" and unset produce the identical prompt.
    */
-  groundingCheck?: "off" | "flag" | "withhold";
+  groundingCheck?: "off" | "flag" | "correct" | "withhold";
 }
 
 // ---------------------------------------------------------------------------
@@ -491,7 +491,7 @@ function skillGuidesSection(guides: SkillGuide[], toolSpecs: ToolSpec[]): string
 }
 
 /**
- * Injected only when groundingCheck is "withhold"; "off", "flag" and the
+ * Injected only when groundingCheck is "withhold"; "off", "flag", "correct" and the
  * default produce the identical prompt. Asks for the actual source and the
  * read timestamp observed in the evidence, never a substituted clock, and
  * forbids estimating a figure that has no source.

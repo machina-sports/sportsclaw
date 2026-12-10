@@ -202,7 +202,7 @@ export function withoutExcludedSkills(toolNames: readonly string[]): string[] {
 
 export const BENCH_ANSWER_FROM = ["model", "model+data", "data"] as const;
 export type BenchAnswerFrom = (typeof BENCH_ANSWER_FROM)[number];
-export const BENCH_GROUNDING_CHECK = ["off", "flag", "withhold"] as const;
+export const BENCH_GROUNDING_CHECK = ["off", "flag", "correct", "withhold"] as const;
 export type BenchGroundingCheck = (typeof BENCH_GROUNDING_CHECK)[number];
 
 export interface ToolCallRecord {
@@ -560,7 +560,7 @@ export const BENCH_USAGE =
   "Usage: sportsclaw bench <dataset.jsonl> [--out <results.jsonl>] [--limit <n>] " +
   "[--arm routed|raw-tools|direct|routed-oracle] [--case-timeout <seconds>] " +
   "[--tools <a,b,...> | --all-tools] [--system-prompt <text>] [--answer-from model|model+data|data] " +
-  "[--grounding-check off|flag|withhold] [--temperature <n>] [--seed <n>] [--verbose]";
+  "[--grounding-check off|flag|correct|withhold] [--temperature <n>] [--seed <n>] [--verbose]";
 
 function takeValue(args: string[], flag: string): string | undefined {
   for (let i = 0; i < args.length; i++) {
