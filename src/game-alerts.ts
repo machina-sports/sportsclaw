@@ -38,19 +38,24 @@ export interface GameAlertServiceDeps {
   judge?: AlertJudge;
 }
 
-/** Render a deterministic, zero-LLM alert line for an event. */
+/**
+ * Render a deterministic, zero-LLM alert line for an event, in the shape of a
+ * sports-app push: a short headline read off the score (who leads and by how
+ * much, who won), one emoji, then the score and status in parentheses.
+ * Nothing beyond the event's own state.
+ */
 export function renderAlert(event: GameEvent, _sub: GameSubscription): string {
   const { state } = event;
-  const score = `${state.home} ${state.homeScore}–${state.awayScore} ${state.away}`;
+  const box = (prefix = "") =>
+    `(${prefix}${state.home} ${state.homeScore} - ${state.awayScore} ${state.away}${state.detail && event.type !== "final" ? `, ${state.detail}` : ""})`;
+  const leader = state.leader === "home" ? state.home : state.leader === "away" ? state.away : null;
+  const margin = Math.abs(state.homeScore - state.awayScore);
   switch (event.type) {
-    case "game_start": return `🟢 Kickoff: ${score}`;
-    case "score_change": return `📣 Score: ${score}`;
-    case "lead_change": {
-      const leader = state.leader === "home" ? state.home : state.away;
-      return `🔄 ${leader} take the lead — ${score}`;
-    }
-    case "final": return `✅ Final: ${score}`;
-    default: return score;
+    case "game_start": return `Game On 🟢 ${box()}`;
+    case "score_change": return `${leader ? `${leader} Up ${margin}` : "All Square"} 📣 ${box()}`;
+    case "lead_change": return `${leader ?? state.home} Take the Lead 🔄 ${box()}`;
+    case "final": return `${leader ? `${leader} Win` : "All Square at the End"} ✅ ${box("FINAL: ")}`;
+    default: return box();
   }
 }
 
@@ -60,9 +65,11 @@ export function headlinePrompt(event: GameEvent, sub: GameSubscription): string 
   return [
     `A game you are following just had a ${event.type.replace("_", " ")}.`,
     `Game: ${state.home} ${state.homeScore}–${state.awayScore} ${state.away} (${state.status}).`,
+    ...(state.detail ? [`Status: ${state.detail}.`] : []),
     `The user follows ${sub.team}.`,
-    `Write a single short, punchy alert message (1–2 sentences) for the user,`,
-    `using anything you know about ${sub.team} and this matchup from memory.`,
+    `Write one short alert in the shape of a sports-app push notification:`,
+    `a headline of 2 to 6 words with at most one emoji at its end, then one short line with the score as (${state.home} ${state.homeScore} - ${state.awayScore} ${state.away}).`,
+    `Use only the facts above. Do not add stats, records, streaks, players or history that are not listed here.`,
     `Do not ask questions. Do not call tools. Just the message.`,
   ].join(" ");
 }

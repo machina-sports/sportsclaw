@@ -41,7 +41,7 @@ const PICK_EVIDENCE =
 
 const TEMPLATES: Record<QueryIntent, ResponseTemplate> = {
   live_scores: {
-    hint: "Start with one useful observation from the returned scores, like a friend catching the user up, not a generic feed introduction. Then give one compact score-and-status line per game in the requested scope; never let a length cap silently omit games. Show actual points/goals and clock or final status, not win-loss records. State which sports/leagues are covered and any missing scores. Include odds only if the user asked for betting information in the current task; do not copy betting or standings metadata merely because the source returned it.",
+    hint: "Start with one useful observation from the returned scores, like a friend catching the user up or a sports-app alert (a short headline, then the number that matters), not a generic feed introduction. Then give one compact score-and-status line per game in the requested scope; never let a length cap silently omit games. Show actual points/goals and clock or final status, not win-loss records. State which sports/leagues are covered and any missing scores. Include odds only if the user asked for betting information in the current task; do not copy betting or standings metadata merely because the source returned it.",
     expectedToolPatterns: ["score", "live", "game"],
     requiredKeywords: [],
   },
@@ -66,7 +66,7 @@ const TEMPLATES: Record<QueryIntent, ResponseTemplate> = {
     requiredKeywords: [],
   },
   player_stats: {
-    hint: "Lead with player name + team. Show stats relevant to the query (season averages, recent game, career milestone). Cite the data source.",
+    hint: "Lead with the number that tells the story, the player name + team, and the scope (this game, last N games, season): e.g. '35 pts & 14 reb tonight'. Show stats relevant to the query (season averages, recent game, career milestone); call something a milestone or a first only when a tool says so. Cite the data source.",
     expectedToolPatterns: ["player", "stat", "athlete"],
     requiredKeywords: [],
   },
