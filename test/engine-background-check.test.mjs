@@ -89,6 +89,22 @@ describe("fact-check after the answer", () => {
     assert.equal(engine.lastRunTrace?.verification?.outcome, "flagged");
   });
 
+  it("also runs a flag-action check after the answer", async () => {
+    process.env.SPORTSCLAW_EVIDENCE_CHECK = "background";
+    process.env.SPORTSCLAW_EVIDENCE_ACTION = "flag";
+    try {
+      const { engine, log } = makeEngine(150);
+      const answer = await engine.run("Who won Lakers vs Heat?");
+      log.push("answered");
+      assert.match(answer, /138-117/);
+      assert.ok(!log.includes("check_end"), `answer before the check ends: ${log}`);
+      await engine.settleDeferredMemory(5_000);
+      assert.equal(engine.lastRunTrace?.verification?.outcome, "flagged");
+    } finally {
+      delete process.env.SPORTSCLAW_EVIDENCE_ACTION;
+    }
+  });
+
   it("waits for the check by default", async () => {
     const { engine, log } = makeEngine(50);
     const answer = await engine.run("Who won Lakers vs Heat?");

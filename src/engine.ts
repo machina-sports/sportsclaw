@@ -1965,7 +1965,7 @@ export class sportsclawEngine {
 
   /**
    * SPORTSCLAW_EVIDENCE_CHECK=background: when the check can only flag (the
-   * generative checker with action "retain", no public-data pool, no report,
+   * generative checker with action "retain" or "flag", no public-data pool, no report,
    * some tool output), the answer is returned at once and the check runs after
    * it, for the trace and the log. Everything else waits for the check.
    */
@@ -1975,7 +1975,7 @@ export class sportsclawEngine {
   ): boolean {
     if ((process.env.SPORTSCLAW_EVIDENCE_CHECK ?? "").trim().toLowerCase() !== "background") return false;
     const settings = resolveEvidenceVerifierSettings(this.config.evidenceVerifier);
-    return settings.provider === "generative" && settings.generativeAction === "retain" &&
+    return settings.provider === "generative" && (settings.generativeAction === "retain" || settings.generativeAction === "flag") &&
       settings.diagnostics.length === 0 && !this.publicDataMode() && !artifact &&
       params.artifactHtml === undefined && !params.correctionAttempted && params.toolOutputs.length > 0 &&
       !params.abortSignal?.aborted;
