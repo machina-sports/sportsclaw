@@ -253,7 +253,7 @@ export const REPEATED_CALL_NOTE =
  * first rows). Undefined when it is not JSON, has no array, or is too big to
  * store; the caller then falls back to the head slice.
  */
-function storeOversizedJson(store: ToolResultStore, toolName: string, content: string, completeFixtures = false): string | undefined {
+function storeOversizedJson(store: ToolResultStore, toolName: string, content: string): string | undefined {
   let value: unknown;
   try {
     value = JSON.parse(content);
@@ -263,24 +263,23 @@ function storeOversizedJson(store: ToolResultStore, toolName: string, content: s
   if (!hasQueryableRows(value)) return undefined;
   const id = store.put(toolName, value, content.length);
   if (id === undefined) return undefined;
-  if (completeFixtures) {
-    const shape = findArrays(value)[0];
-    const columns = new Set(shape?.columns ?? []);
-    if (shape && columns.has("start_time") && columns.has("status") &&
-        (columns.has("name") || columns.has("competitors"))) {
-      const fields = ["id", "event_id", "name", "short_name", "start_time", "date", "status", "status_detail",
-        "competition", "competitors", "home", "away", "scores"].filter((field) => columns.has(field));
-      // Reuse the bounded reader. Show every fixture, not a misleading first
-      // page; non-fixture metadata remains in the same authorized store.
-      const projected = queryToolResult(store, { result_id: id, path: shape.path, fields, limit: TOOL_RESULT_MAX_ROWS }, TOOL_OUTPUT_CHAR_CAP);
-      try {
-        const rows = JSON.parse(projected) as { total_rows?: number; returned_rows?: number };
-        if (rows.total_rows === shape.rows && rows.returned_rows === shape.rows) {
-          const view = `${TOOL_OUTPUT_TRUNCATED_MARKER}: field projection only; all ${shape.rows} fixture rows from ${shape.path} are retained. Other fields omitted. Full original: result_id "${id}" via ${QUERY_TOOL_RESULT_TOOL}.]\n${projected}`;
-          if (view.length <= TOOL_OUTPUT_CHAR_CAP) return view;
-        }
-      } catch { /* A byte-limited projection retains the explicit overview below. */ }
-    }
+  // Every fixture row, projected to its key fields, so the latest game is never cut off.
+  const shape = findArrays(value)[0];
+  const columns = new Set(shape?.columns ?? []);
+  if (shape && columns.has("start_time") && columns.has("status") &&
+      (columns.has("name") || columns.has("competitors"))) {
+    const fields = ["id", "event_id", "name", "short_name", "start_time", "date", "status", "status_detail",
+      "competition", "competitors", "home", "away", "scores"].filter((field) => columns.has(field));
+    // Reuse the bounded reader. Show every fixture, not a misleading first
+    // page; non-fixture metadata remains in the same authorized store.
+    const projected = queryToolResult(store, { result_id: id, path: shape.path, fields, limit: TOOL_RESULT_MAX_ROWS }, TOOL_OUTPUT_CHAR_CAP);
+    try {
+      const rows = JSON.parse(projected) as { total_rows?: number; returned_rows?: number };
+      if (rows.total_rows === shape.rows && rows.returned_rows === shape.rows) {
+        const view = `${TOOL_OUTPUT_TRUNCATED_MARKER}: field projection only; all ${shape.rows} fixture rows from ${shape.path} are retained. Other fields omitted. Full original: result_id "${id}" via ${QUERY_TOOL_RESULT_TOOL}.]\n${projected}`;
+        if (view.length <= TOOL_OUTPUT_CHAR_CAP) return view;
+      }
+    } catch { /* A byte-limited projection retains the explicit overview below. */ }
   }
   return (
     `${TOOL_OUTPUT_TRUNCATED_MARKER}: this result is ${content.length.toLocaleString()} chars, over the ` +
@@ -472,6 +471,44 @@ const CHECKER_THINKING_BUDGET = 2_048;
 
 /** What the fact-checker returns when it withholds an answer. */
 const VERIFY_UNAVAILABLE = "I could not verify a reliable answer from the available evidence.";
+/**
+ * The messages without assistant tool-call parts that no tool message answers.
+ * An assistant message left with no parts is dropped. Exported for tests.
+ */
+export function withoutUnansweredToolCalls(messages: Message[]): Message[] {
+  const answered = new Set<string>();
+  for (const msg of messages) {
+    if (msg.role === "assistant" && Array.isArray(msg.content)) {
+      for (const part of msg.content as Array<{ type?: string; toolCallId?: unknown }>) {
+        // Approval requests are answered later; provider-executed calls carry their result here.
+        if ((part?.type === "tool-approval-request" || part?.type === "tool-result") && typeof part.toolCallId === "string") {
+          answered.add(part.toolCallId);
+        }
+      }
+    }
+    if (msg.role !== "tool" || !Array.isArray(msg.content)) continue;
+    for (const part of msg.content as Array<{ type?: string; toolCallId?: unknown }>) {
+      if (part?.type === "tool-result" && typeof part.toolCallId === "string") answered.add(part.toolCallId);
+    }
+  }
+  const out: Message[] = [];
+  for (const msg of messages) {
+    if (msg.role !== "assistant" || !Array.isArray(msg.content)) {
+      out.push(msg);
+      continue;
+    }
+    const parts = (msg.content as Array<{ type?: string; toolCallId?: unknown }>).filter(
+      (part) => part?.type !== "tool-call" || (typeof part.toolCallId === "string" && answered.has(part.toolCallId)),
+    );
+    if (parts.length === msg.content.length) out.push(msg);
+    else if (parts.length > 0) out.push({ ...msg, content: parts } as Message);
+  }
+  return out;
+}
+
+/** One retry when the main loop ends with tool results but no text. */
+const EMPTY_REPLY_NUDGE =
+  "You stopped without writing an answer. Using the tool results above, write your final answer to my question now. Do not call tools.";
 const DEFAULT_TIME_ZONE = "America/Los_Angeles";
 const HOST_TOOL_NAME = /^[a-z][a-z0-9_]{0,63}$/;
 /** Providers that can take RunOptions.media. */
@@ -1229,6 +1266,8 @@ export class sportsclawEngine {
   private _turnMessagesStart?: number | null;
   /** The memory write the last turn started after its answer; the next turn waits for it. */
   private _deferredMemory: Promise<void> | null = null;
+  /** A fact-check running after its answer was returned (SPORTSCLAW_EVIDENCE_CHECK=background). */
+  private _backgroundCheck: Promise<void> | null = null;
   /** The memory write the current turn prepared; runExclusive starts it with the final history. */
   private _memoryWrite: ((messages: Message[]) => Promise<unknown>) | null = null;
   /** IANA zone for this run (RunOptions.timeZone, else the configured one). */
@@ -1877,6 +1916,10 @@ export class sportsclawEngine {
     params: Parameters<sportsclawEngine["validateResponseEvidence"]>[0],
     artifact?: ArtifactRun,
   ): Promise<string> {
+    if (this.backgroundCheckAllowed(params, artifact)) {
+      this.startBackgroundCheck(params);
+      return params.draft;
+    }
     const notes: { unverified?: boolean; firstDraft?: string; flagged?: string[]; artifactSha256?: string; repair?: ArtifactOutput } = {};
     this._verifyNotes = notes;
     // The candidate document is judged with the prose, never as source evidence;
@@ -1918,6 +1961,49 @@ export class sportsclawEngine {
       if (/^(?:```html|<!doctype\s+html|<html\b)/i.test(out.trim())) return ARTIFACT_PREPARED_TEXT;
     }
     return out;
+  }
+
+  /**
+   * SPORTSCLAW_EVIDENCE_CHECK=background: when the check can only flag (the
+   * generative checker with action "retain", no public-data pool, no report,
+   * some tool output), the answer is returned at once and the check runs after
+   * it, for the trace and the log. Everything else waits for the check.
+   */
+  private backgroundCheckAllowed(
+    params: Parameters<sportsclawEngine["validateResponseEvidence"]>[0],
+    artifact?: ArtifactRun,
+  ): boolean {
+    if ((process.env.SPORTSCLAW_EVIDENCE_CHECK ?? "").trim().toLowerCase() !== "background") return false;
+    const settings = resolveEvidenceVerifierSettings(this.config.evidenceVerifier);
+    return settings.provider === "generative" && settings.generativeAction === "retain" &&
+      settings.diagnostics.length === 0 && !this.publicDataMode() && !artifact &&
+      params.artifactHtml === undefined && !params.correctionAttempted && params.toolOutputs.length > 0 &&
+      !params.abortSignal?.aborted;
+  }
+
+  private startBackgroundCheck(params: Parameters<sportsclawEngine["validateResponseEvidence"]>[0]): void {
+    const trace = this._lastRunTrace;
+    const started = Date.now();
+    this._backgroundCheck = (async () => {
+      const notes: NonNullable<sportsclawEngine["_verifyNotes"]> = {};
+      this._verifyNotes = notes;
+      let outcome: VerificationOutcome = "kept";
+      try {
+        // The caller already has the answer: its deadline no longer applies, a bound of our own does.
+        const out = await this.validateResponseEvidence({ ...params, abortSignal: AbortSignal.timeout(60_000) });
+        outcome = out !== params.draft ? "unverified" : notes.flagged ? "flagged" : notes.unverified ? "unverified" : "kept";
+      } catch {
+        outcome = "unverified";
+      } finally {
+        this._verifyNotes = undefined;
+        this._backgroundCheck = null;
+      }
+      if (trace) trace.verification = { outcome, ...(notes.flagged ? { flaggedClaims: notes.flagged } : {}) };
+      console.error(
+        `[sportsclaw] evidence check after the answer: ${outcome}` +
+        `${notes.flagged ? ` (${notes.flagged.length} flagged)` : ""} in ${Date.now() - started} ms`,
+      );
+    })();
   }
 
   /**
@@ -2678,7 +2764,7 @@ export class sportsclawEngine {
             const totalChars = result.content.length;
             // JSON with rows: keep it whole harness-side and show an overview
             // the model can follow up on with query_tool_result (#176).
-            const overview = storeOversizedJson(resultStore, spec.name, result.content, this.publicDataMode());
+            const overview = storeOversizedJson(resultStore, spec.name, result.content);
             if (overview !== undefined) {
               succeededToolResultsThisTurn?.set(signature, overview);
               return overview;
@@ -5267,8 +5353,9 @@ export class sportsclawEngine {
    * retry replaces the first attempt in the conversation.
    */
   private async runExclusive(userPrompt: string, options?: RunOptions): Promise<string> {
-    // Two turns never write memory at the same time.
+    // Two turns never write memory at the same time, and a background check never overlaps the next turn.
     if (this._deferredMemory) await this._deferredMemory;
+    if (this._backgroundCheck) await this._backgroundCheck;
     const answer = await this.runExclusiveAnswer(userPrompt, options);
     const write = this._memoryWrite;
     this._memoryWrite = null;
@@ -5335,9 +5422,10 @@ export class sportsclawEngine {
 
   /** Waits, at most `timeoutMs`, for the memory write started after the last answer. A one-shot process calls it before exiting. */
   async settleDeferredMemory(timeoutMs = 60_000): Promise<void> {
-    if (!this._deferredMemory) return;
+    const pending = [this._deferredMemory, this._backgroundCheck].filter((p): p is Promise<void> => p !== null);
+    if (pending.length === 0) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([this._deferredMemory, new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs); })]);
+    await Promise.race([Promise.all(pending), new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs); })]);
     clearTimeout(timer);
   }
 
@@ -6793,8 +6881,12 @@ export class sportsclawEngine {
     // Append the full response messages to our history for multi-turn support
     const turnMessagesStart = this.messages.length;
     this._turnMessagesStart = turnMessagesStart;
-    for (const msg of result.response.messages) {
-      this.messages.push(msg as Message);
+    // A step can end with a tool call that never got a result (e.g. one of two
+    // parallel calls did not run). Providers reject a history with an
+    // unanswered call, which broke the empty-reply retry, the memory write and
+    // the next turn, so such calls are dropped from what is kept.
+    for (const msg of withoutUnansweredToolCalls(result.response.messages as Message[])) {
+      this.messages.push(msg);
     }
 
     if (memoryAfterAnswer) {
@@ -6852,6 +6944,41 @@ export class sportsclawEngine {
       );
       if (extractedText) {
         finalText = extractedText;
+      }
+    }
+
+    // Some models end a turn of tool calls with no text at all. Ask once more for
+    // the answer from the results already in the history, with tools off.
+    if (
+      !finalText?.trim() &&
+      stepCount > 0 &&
+      stepCount < this.config.maxTurns &&
+      !(artifact && !artifact.denied) &&
+      !options?.abortSignal?.aborted
+    ) {
+      try {
+        const opts = buildProviderOptions(this.config.provider, this.config.thinkingBudget);
+        const retry = await generate({ purpose: "chat" }, {
+          model: this.mainModel,
+          ...this.samplingOptions(),
+          system: mainSystem,
+          messages: [...this.messages, { role: "user", content: EMPTY_REPLY_NUDGE }],
+          tools: callTools,
+          toolChoice: "none",
+          abortSignal: options?.abortSignal,
+          maxOutputTokens: budgets.main,
+          ...(opts ? { providerOptions: opts } : {}),
+        });
+        this.notePass("main", usageOf(retry));
+        if (retry.text?.trim()) {
+          finalText = retry.text;
+          this.messages.push({ role: "assistant", content: retry.text } as Message);
+        }
+        if (this.config.verbose) {
+          console.error(`[sportsclaw] empty final reply; retry ${retry.text?.trim() ? "answered" : "was empty too"}`);
+        }
+      } catch (err) {
+        if (this.config.verbose) console.error(`[sportsclaw] empty-reply retry failed: ${(err as Error).message}`);
       }
     }
 

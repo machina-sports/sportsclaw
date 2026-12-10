@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { ToolCallResult } from "../bridge.js";
 
 /**
- * Disk cache for slow football lookups. The relay starts one engine process per
+ * Disk cache for slow football lookups and, briefly, live boards. The relay starts one engine process per
  * question, so the in-memory tool cache never survives to the next one.
  * sports-skills swallows each league's error and answers without a flag, so a
  * result is kept only when it passes its tool's completeness check.
@@ -35,18 +35,45 @@ const RULES: Record<string, CatalogRule> = {
   },
 };
 
+/**
+ * Scores, schedules and prices: many questions in a row ask for the same board,
+ * and each one starts a new process. A short TTL keeps them fresh enough to
+ * share. SPORTSCLAW_LIVE_CACHE_SECONDS sets it (default 60, 0 turns it off).
+ */
+const LIVE_COMMAND =
+  /_(get_(live_)?scoreboard|get_(team_|daily_|sport_|season_)?schedule|get_todays_(events|markets)|get_(sports_)?(events|markets)|get_(event|market)|search_markets|get_market_prices?|get_(esports_)?odds|get_standings|get_game_summary|get_price_history)$/;
+
+function liveTtlMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.SPORTSCLAW_LIVE_CACHE_SECONDS;
+  const seconds = raw === undefined || raw.trim() === "" ? 60 : Number(raw);
+  return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, 600) * 1000 : 0;
+}
+
+/** Live tools never cache an empty answer: "no games" may only mean the feed was slow. */
+const hasData = (data: unknown): boolean =>
+  data !== undefined && data !== null && !(Array.isArray(data) && data.length === 0);
+
+export function cacheRuleFor(toolName: string, env: NodeJS.ProcessEnv = process.env): CatalogRule | undefined {
+  if (Object.hasOwn(RULES, toolName)) return RULES[toolName];
+  if (toolName.startsWith("mcp__") || !LIVE_COMMAND.test(toolName)) return undefined;
+  const ttlMs = liveTtlMs(env);
+  return ttlMs > 0 ? { ttlMs, complete: hasData } : undefined;
+}
+
 const DEFAULT_DIR = join(homedir(), ".sportsclaw", "cache");
-const OWN_FILE = new RegExp(`^(${Object.keys(RULES).join("|")})-[0-9a-f]{16}\\.json(\\.\\d+\\.tmp)?$`);
+const OWN_FILE = /^([a-z0-9_]+)-[0-9a-f]{16}\.json(\.\d+\.tmp)?$/;
 
 /** Delete this cache's own expired entries (and abandoned temp files); never any other file. */
 async function pruneExpired(dir: string): Promise<void> {
   const now = Date.now();
   for (const name of await readdir(dir)) {
     const match = OWN_FILE.exec(name);
-    if (!match) continue;
+    if (!match || !(Object.hasOwn(RULES, match[1]) || LIVE_COMMAND.test(match[1]))) continue;
     try {
       const { mtimeMs } = await stat(join(dir, name));
-      if (now - mtimeMs >= RULES[match[1]].ttlMs) await unlink(join(dir, name));
+      // A file of a tool with no rule now (live cache turned off) is past any TTL.
+      const ttlMs = cacheRuleFor(match[1])?.ttlMs ?? 0;
+      if (now - mtimeMs >= ttlMs) await unlink(join(dir, name));
     } catch {
       // Gone already or unreadable: nothing to clean.
     }
@@ -59,7 +86,7 @@ export async function withCatalogCache(
   run: () => Promise<ToolCallResult>,
   dir: string = DEFAULT_DIR,
 ): Promise<ToolCallResult> {
-  const rule = RULES[toolName];
+  const rule = cacheRuleFor(toolName);
   if (!rule) return run();
   const key = createHash("sha256").update(JSON.stringify(Object.entries(input).sort())).digest("hex").slice(0, 16);
   const file = join(dir, `${toolName}-${key}.json`);

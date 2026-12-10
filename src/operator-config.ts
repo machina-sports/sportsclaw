@@ -263,6 +263,7 @@ const VALID_PROVIDERS: ReadonlySet<LLMProvider> = new Set<LLMProvider>([
   "google",
   "azure-foundry",
   "openai-compatible",
+  "gateway",
 ]);
 
 export const JOB_ID_PATTERN = /^[A-Za-z0-9._-]+$/;
@@ -503,7 +504,7 @@ export function validateOperatorJobConfig(
         // to the global sportsclaw config, which may name an unsupported one).
         if (raw.provider === undefined) {
           push("provider", "is required when openshell is enabled (\"anthropic\" or \"openai\")");
-        } else if (raw.provider === "google" || raw.provider === "azure-foundry") {
+        } else if (raw.provider === "google" || raw.provider === "azure-foundry" || raw.provider === "gateway") {
           push(
             "openshell",
             `provider "${raw.provider}" is not supported under openshell — OpenShell native mode is wired for "anthropic" and "openai" (incl. OpenAI-compatible hosts). Drop the openshell block or pick one of those.`,

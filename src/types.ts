@@ -14,7 +14,7 @@ import type { RunTrace } from "./run-manifest.js";
 // Supported LLM providers
 // ---------------------------------------------------------------------------
 
-export type LLMProvider = "anthropic" | "openai" | "google" | "azure-foundry" | "openai-compatible";
+export type LLMProvider = "anthropic" | "openai" | "google" | "azure-foundry" | "openai-compatible" | "gateway";
 
 // ---------------------------------------------------------------------------
 // Azure Foundry (Microsoft Foundry / Azure OpenAI) — provider modes
@@ -282,6 +282,43 @@ export const PROVIDER_MODEL_PROFILES: Record<LLMProvider, ProviderModelProfile> 
     defaultModel: "",
     selectableModels: [],
   },
+  gateway: {
+    // Vercel AI Gateway: every model as "creator/model", one key
+    // (AI_GATEWAY_API_KEY). Fallbacks: SPORTSCLAW_GATEWAY_FALLBACK_MODELS.
+    defaultModel: "deepseek/deepseek-v4.1-flash-1017",
+    selectableModels: [
+      {
+        value: "deepseek/deepseek-v4.1-flash-1017",
+        label: "DeepSeek V4.1 Flash",
+        hint: "recommended: open weights, fast, cheapest",
+      },
+      {
+        value: "openai/gpt-oss-120b",
+        label: "gpt-oss-120b",
+        hint: "open weights, very fast on Cerebras/Groq",
+      },
+      {
+        value: "zai/glm-5.3",
+        label: "GLM-5.3",
+        hint: "open weights, strong tool use",
+      },
+      {
+        value: "moonshotai/kimi-k3.1-pro",
+        label: "Kimi K3.1 Pro",
+        hint: "open weights, deepest reasoning, slow",
+      },
+      {
+        value: "anthropic/claude-haiku-5.5",
+        label: "Claude Haiku 5.5",
+        hint: "closed, fast",
+      },
+      {
+        value: "google/gemini-3.5-flash",
+        label: "Gemini 3.5 Flash",
+        hint: "closed, fast",
+      },
+    ],
+  },
 };
 
 export const DEFAULT_MODELS: Record<LLMProvider, string> = {
@@ -290,6 +327,7 @@ export const DEFAULT_MODELS: Record<LLMProvider, string> = {
   google: PROVIDER_MODEL_PROFILES.google.defaultModel,
   "azure-foundry": PROVIDER_MODEL_PROFILES["azure-foundry"].defaultModel,
   "openai-compatible": PROVIDER_MODEL_PROFILES["openai-compatible"].defaultModel,
+  gateway: PROVIDER_MODEL_PROFILES.gateway.defaultModel,
 };
 
 // ---------------------------------------------------------------------------
@@ -728,6 +766,17 @@ export function buildProviderOptions(
       // Reasoning controls are not portable across compatible servers, so none
       // are sent; the thinking budget has no effect for this provider.
       return undefined;
+    case "gateway": {
+      // The gateway hands each serving provider its own namespace, so one entry
+      // per creator covers any model or fallback. Open-weight models keep their
+      // provider default (AI SDK 6 has no shared reasoning option).
+      const effort = budget <= 4096 ? "low" : budget <= 16384 ? "medium" : "high";
+      return {
+        anthropic: { thinking: { type: "enabled", budgetTokens: budget } },
+        openai: { reasoningEffort: effort },
+        google: { thinkingConfig: { thinkingBudget: budget } },
+      };
+    }
     default:
       return undefined;
   }

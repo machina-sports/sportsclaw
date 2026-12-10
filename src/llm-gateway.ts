@@ -8,7 +8,13 @@
  * gateway, with model fallbacks and provider order taken from env and merged
  * into `providerOptions.gateway` on every call.
  *
- * Config (opt-in; nothing changes unless SPORTSCLAW_LLM_GATEWAY=vercel):
+ * It is also a provider of its own: SPORTSCLAW_PROVIDER=gateway with
+ * SPORTSCLAW_MODEL set to any gateway id ("creator/model", e.g.
+ * "deepseek/deepseek-v4.1-flash-1017") runs every model call on the gateway,
+ * open-weight models included. See `resolveGatewayProviderModel`.
+ *
+ * Config (opt-in; nothing changes unless SPORTSCLAW_LLM_GATEWAY=vercel or
+ * SPORTSCLAW_PROVIDER=gateway):
  *   SPORTSCLAW_LLM_GATEWAY            "vercel" to route through the gateway
  *   AI_GATEWAY_API_KEY                gateway key (required; read by the SDK)
  *   SPORTSCLAW_GATEWAY_FALLBACK_MODELS comma list, tried in order when the
@@ -45,12 +51,31 @@ function list(raw: string | undefined): string[] {
 
 let warnedMissingKey = false;
 
+/** True when the env asks for the gateway: the transport switch or the gateway provider. */
+export function gatewayRequested(env: Record<string, string | undefined> = process.env): boolean {
+  return (
+    (env.SPORTSCLAW_LLM_GATEWAY ?? "").trim().toLowerCase() === "vercel" ||
+    (env.SPORTSCLAW_PROVIDER ?? "").trim().toLowerCase() === "gateway"
+  );
+}
+
+/** Settings read from env without checking whether the gateway was asked for. */
+function readGatewaySettings(env: Record<string, string | undefined>, apiKey: string): GatewaySettings {
+  const baseURL = env.SPORTSCLAW_GATEWAY_BASE_URL?.trim();
+  return {
+    apiKey,
+    ...(baseURL ? { baseURL } : {}),
+    fallbackModels: list(env.SPORTSCLAW_GATEWAY_FALLBACK_MODELS),
+    order: list(env.SPORTSCLAW_GATEWAY_PROVIDER_ORDER).filter((s) => !s.includes("/")),
+  };
+}
+
 /** Gateway settings from env, or undefined when the gateway is not requested or not usable. */
 export function resolveGatewaySettings(
   env: Record<string, string | undefined> = process.env,
   warn: (msg: string) => void = (m) => process.stderr.write(m),
 ): GatewaySettings | undefined {
-  if ((env.SPORTSCLAW_LLM_GATEWAY ?? "").trim().toLowerCase() !== "vercel") return undefined;
+  if (!gatewayRequested(env)) return undefined;
   const apiKey = env.AI_GATEWAY_API_KEY?.trim();
   if (!apiKey) {
     if (!warnedMissingKey) {
@@ -59,13 +84,7 @@ export function resolveGatewaySettings(
     }
     return undefined;
   }
-  const baseURL = env.SPORTSCLAW_GATEWAY_BASE_URL?.trim();
-  return {
-    apiKey,
-    ...(baseURL ? { baseURL } : {}),
-    fallbackModels: list(env.SPORTSCLAW_GATEWAY_FALLBACK_MODELS),
-    order: list(env.SPORTSCLAW_GATEWAY_PROVIDER_ORDER).filter((s) => !s.includes("/")),
-  };
+  return readGatewaySettings(env, apiKey);
 }
 
 export function isGatewayRoutable(provider: string): provider is GatewayRoutedProvider {
@@ -109,12 +128,46 @@ export function resolveGatewayModel(
   modelId: string,
   settings: GatewaySettings,
 ): ReturnType<typeof wrapLanguageModel> {
+  const primary = gatewayModelId(provider, modelId);
+  return gatewayModel(primary, gatewayFallbacks(provider, primary, settings.fallbackModels), settings);
+}
+
+/** A full gateway model id: "creator/model". */
+export const GATEWAY_MODEL_ID = /^[a-z0-9][a-z0-9._-]*\/[A-Za-z0-9._:-]+$/;
+
+/**
+ * The model for SPORTSCLAW_PROVIDER=gateway. `modelId` must be a full gateway id
+ * ("creator/model"); fallbacks must be too (bare ids are dropped, since there is
+ * no provider prefix to give them). Throws when AI_GATEWAY_API_KEY is missing:
+ * with the gateway as the only provider there is nothing to fall back to.
+ */
+export function resolveGatewayProviderModel(
+  modelId: string,
+  env: Record<string, string | undefined> = process.env,
+): ReturnType<typeof wrapLanguageModel> {
+  const apiKey = env.AI_GATEWAY_API_KEY?.trim();
+  if (!apiKey) throw new Error('provider "gateway" needs AI_GATEWAY_API_KEY');
+  if (!GATEWAY_MODEL_ID.test(modelId)) {
+    throw new Error(`provider "gateway" needs SPORTSCLAW_MODEL as "creator/model" (got "${modelId}")`);
+  }
+  const settings = readGatewaySettings(env, apiKey);
+  const fallbacks: string[] = [];
+  for (const f of settings.fallbackModels) {
+    if (f.includes("/") && f !== modelId && !fallbacks.includes(f)) fallbacks.push(f);
+  }
+  return gatewayModel(modelId, fallbacks, settings);
+}
+
+function gatewayModel(
+  primary: string,
+  fallbacks: string[],
+  settings: GatewaySettings,
+): ReturnType<typeof wrapLanguageModel> {
   const gateway = createGateway({
     apiKey: settings.apiKey,
     ...(settings.baseURL ? { baseURL: settings.baseURL } : {}),
   });
-  const primary = gatewayModelId(provider, modelId);
-  const routing = { models: gatewayFallbacks(provider, primary, settings.fallbackModels), order: settings.order };
+  const routing = { models: fallbacks, order: settings.order };
   return wrapLanguageModel({
     model: gateway(primary),
     middleware: {

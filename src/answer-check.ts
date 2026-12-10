@@ -30,6 +30,14 @@ export function answerCheckProvider(env: NodeJS.ProcessEnv = process.env): Answe
   const chosen = (env.SPORTSCLAW_ANSWER_CHECK_PROVIDER ?? "").trim().toLowerCase();
   if (chosen === "jev" || chosen === "gemini" || chosen === "model") return chosen;
   if (env.TYPESAFE_API_KEY?.trim()) return "jev";
+  // On AI Gateway the decision clients use the gateway key (see gatewayDecisionRoute).
+  if (
+    env.AI_GATEWAY_API_KEY?.trim() &&
+    ((env.SPORTSCLAW_LLM_GATEWAY ?? "").trim().toLowerCase() === "vercel" ||
+      (env.SPORTSCLAW_PROVIDER ?? "").trim().toLowerCase() === "gateway")
+  ) {
+    return "jev";
+  }
   if ((env.GEMINI_API_KEY || env.GOOGLE_GENERATIVE_AI_API_KEY)?.trim()) return "gemini";
   return "model";
 }

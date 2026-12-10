@@ -1386,6 +1386,7 @@ def _build_env(body: dict | None = None) -> dict[str, str]:
                 "google": "GOOGLE_GENERATIVE_AI_API_KEY",
                 "azure-foundry": "AZURE_FOUNDRY_API_KEY",
                 "openai-compatible": "OPENAI_COMPATIBLE_API_KEY",
+                "gateway": "AI_GATEWAY_API_KEY",
             }
             env_var = key_map.get(provider)
             if env_var is None:
