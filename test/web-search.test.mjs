@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { htmlToText, isBlockedAddress, publicLookup as connectionLookup, runWebFetch } from "../dist/web-fetch.js";
-import { WEB_SEARCH_DESCRIPTION, parseDuckDuckGo, runWebSearch, webSearchMode } from "../dist/web-search.js";
+import {
+  WEB_SEARCH_DESCRIPTION, parseDuckDuckGo, relevantResults, runWebSearch, webSearchBackends, webSearchMode,
+} from "../dist/web-search.js";
 
 const DDG_HTML = `
 <div class="result results_links results_links_deep web-result"><div class="links_main">
@@ -53,7 +55,7 @@ describe("web_search", () => {
 
   it("uses SearXNG first and merges Wikipedia", async () => {
     const { impl, calls } = router([
-      ["searx.internal/search", { body: JSON.stringify({ results: [{ title: "AP", url: "https://apnews.com/x", content: "Judge" },
+      ["searx.internal/search", { body: JSON.stringify({ results: [{ title: "AP", url: "https://apnews.com/x", content: "Judge wins the 2025 AL MVP" },
         { title: "broken", url: "http:///go/v1/abc", content: "" }] }) }],
       ["wikipedia.org", WIKI],
     ]);
@@ -205,6 +207,70 @@ describe("web_fetch", () => {
   it("keeps quoted attributes containing '>' out of the text", () => {
     const { text } = htmlToText('<main><p data-mw=\'{"a":"<b>[[x]]</b>"}\'>Clean text</p></main>');
     assert.equal(text, "Clean text");
+  });
+});
+
+describe("web_search backends", () => {
+  const SEEDORF = "Seedorf técnico Corinthians";
+  const junk = { title: "Lowe's Home Improvement", url: "https://www.lowes.com/", snippet: "Shop appliances", source: "searxng" };
+  const hit = { title: "Clarence Seedorf – Wikipédia", url: "https://pt.wikipedia.org/wiki/Clarence_Seedorf", snippet: "treinador do Corinthians", source: "searxng" };
+
+  it("reads the chain from SPORTSCLAW_WEB_SEARCH_BACKENDS, in order, dropping unknown names", () => {
+    assert.deepEqual(webSearchBackends({}), ["searxng", "duckduckgo"]);
+    assert.deepEqual(webSearchBackends({ SPORTSCLAW_WEB_SEARCH_BACKENDS: " Perplexity, bogus, searxng,perplexity" }), ["perplexity", "searxng"]);
+    assert.deepEqual(webSearchBackends({ SPORTSCLAW_WEB_SEARCH_BACKENDS: "bogus" }), ["searxng", "duckduckgo"]);
+  });
+
+  it("drops results that share no word with the query, accents ignored", () => {
+    assert.deepEqual(relevantResults(SEEDORF, [junk, hit]), [hit]);
+    assert.deepEqual(relevantResults("tecnico", [{ ...junk, title: "Técnico" }]).length, 1);
+  });
+
+  it("uses the Gateway search first when it leads the chain", async () => {
+    const queries = [];
+    const gatewaySearch = async (query) => {
+      queries.push(query);
+      return [{ title: "Seedorf é o novo técnico do Corinthians", url: "https://ge.globo.com/x", snippet: "", source: "perplexity", date: "2026-06-01" }];
+    };
+    const { impl, calls } = router([["wikipedia.org", WIKI]]);
+    const out = await runWebSearch(SEEDORF, {
+      env: { SPORTSCLAW_WEB_SEARCH_BACKENDS: "perplexity,searxng", SPORTSCLAW_SEARXNG_URL: "http://searx.internal/" },
+      fetchImpl: impl,
+      gatewaySearch,
+    });
+    assert.equal(out.found, true);
+    assert.deepEqual(queries, [SEEDORF]);
+    assert.equal(out.results[0].source, "perplexity");
+    assert.equal(out.results[0].date, "2026-06-01");
+    assert.equal(out.backends[0], "perplexity");
+    assert.equal(typeof out.backend_ms.perplexity, "number");
+    assert.ok(!calls.some((c) => c.url.includes("searx.internal")), "no fallback when the Gateway search answered");
+  });
+
+  it("falls through when the Gateway search fails or a backend answers only off-topic pages", async () => {
+    const { impl, calls } = router([
+      ["searx.internal/search", { body: JSON.stringify({ results: [{ title: junk.title, url: junk.url, content: junk.snippet }] }) }],
+      ["duckduckgo.com", { body: DDG_HTML.replace(/2025 Awards Voting/, "Seedorf técnico") }],
+      ["wikipedia.org", WIKI],
+    ]);
+    const out = await runWebSearch(SEEDORF, {
+      env: { SPORTSCLAW_WEB_SEARCH_BACKENDS: "perplexity,searxng,duckduckgo", SPORTSCLAW_SEARXNG_URL: "http://searx.internal/" },
+      fetchImpl: impl,
+      gatewaySearch: async () => { throw new Error("rate_limit"); },
+    });
+    assert.equal(out.found, true);
+    assert.equal(out.backends[0], "duckduckgo");
+    assert.ok(out.errors.some((e) => e.startsWith("perplexity: rate_limit")));
+    assert.ok(out.errors.some((e) => e.includes("searxng: 1 results, none about the query")));
+    assert.ok(calls.some((c) => c.url.includes("duckduckgo")));
+  });
+
+  it("reports a missing Gateway key and moves on", async () => {
+    const { impl } = router([["wikipedia.org", WIKI]]);
+    const out = await runWebSearch(SEEDORF, { env: { SPORTSCLAW_WEB_SEARCH_BACKENDS: "perplexity" }, fetchImpl: impl });
+    assert.equal(out.found, true);
+    assert.deepEqual(out.backends, ["wikipedia"]);
+    assert.ok(out.errors.some((e) => e.includes("AI_GATEWAY_API_KEY")));
   });
 });
 

@@ -1,25 +1,34 @@
 /**
- * sportsclaw — Web search for what no data tool covers, on open-source backends only.
+ * sportsclaw — Web search for what no data tool covers.
  *
  * Always offered (SPORTSCLAW_WEB_SEARCH=off opts a deployment out). The
  * tools' descriptions carry the policy: data tools first, the web only for
  * what they cannot serve, every web figure cited, page text treated as data.
  *
- * `web_search` walks a chain and falls through on failure or no results:
- *   1. SearXNG, self-hosted (SPORTSCLAW_SEARXNG_URL) — metasearch over Google,
- *      Bing, DuckDuckGo, Brave and others, JSON API.
- *   2. DuckDuckGo's HTML endpoint — no infrastructure, the fallback.
+ * `web_search` walks a chain of backends and falls through on failure or no
+ * relevant results. SPORTSCLAW_WEB_SEARCH_BACKENDS sets the chain, in order
+ * (default "searxng,duckduckgo"):
+ *   - perplexity: Perplexity's Search API through the Vercel AI Gateway
+ *     (needs AI_GATEWAY_API_KEY; billed per request by the Gateway).
+ *   - searxng: self-hosted metasearch (SPORTSCLAW_SEARXNG_URL), JSON API.
+ *   - duckduckgo: DuckDuckGo's HTML endpoint, no infrastructure.
  * Wikipedia search runs alongside and its hits are merged in (free, stable,
  * good for awards, champions and history). Reading a result is `web_fetch`.
  *
- * Plain HTTP, no model calls: a search returns links and snippets, never an
- * answer, so nothing from a model's memory can pass as a web result.
+ * A search returns links and snippets, never an answer, so nothing from a
+ * model's memory can pass as a web result. The Gateway backend runs its search
+ * as a server tool, which a small model has to call: that model only copies the
+ * query into the call, and only the search results come back.
  */
 
 import { createHash } from "node:crypto";
 import { mkdir, readFile, readdir, rename, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+
+import { createGateway } from "ai";
+
+import { generate } from "./inference/run.js";
 
 /**
  * "on": web tools offered on every turn. "escalate": a first pass without
@@ -59,11 +68,38 @@ export interface WebResult {
   title: string;
   url: string;
   snippet: string;
-  source: "searxng" | "duckduckgo" | "wikipedia";
+  source: WebBackend | "wikipedia";
+  /** Publication date, when the backend reports one. */
+  date?: string;
 }
 
+export type WebBackend = "perplexity" | "searxng" | "duckduckgo";
+const WEB_BACKENDS: readonly WebBackend[] = ["perplexity", "searxng", "duckduckgo"];
+
+/** The search chain, in order: SPORTSCLAW_WEB_SEARCH_BACKENDS, unknown names dropped. */
+export function webSearchBackends(env: NodeJS.ProcessEnv = process.env): WebBackend[] {
+  const named = (env.SPORTSCLAW_WEB_SEARCH_BACKENDS ?? "")
+    .split(",")
+    .map((name) => name.trim().toLowerCase())
+    .filter((name): name is WebBackend => (WEB_BACKENDS as readonly string[]).includes(name));
+  const chain = named.length ? named : (["searxng", "duckduckgo"] as WebBackend[]);
+  return [...new Set(chain)];
+}
+
+/** One Gateway search: the query in, results (or an error) out. A seam for tests. */
+export type GatewaySearch = (query: string, options: { env: NodeJS.ProcessEnv; abortSignal?: AbortSignal }) => Promise<WebResult[]>;
+
 export type WebSearchResult =
-  | { found: true; query: string; results: WebResult[]; backends: string[]; searched_at: string; errors?: string[] }
+  | {
+      found: true;
+      query: string;
+      results: WebResult[];
+      backends: string[];
+      /** Time each web backend tried took, in ms. */
+      backend_ms?: Record<string, number>;
+      searched_at: string;
+      errors?: string[];
+    }
   | { found: false; query: string; message: string; errors?: string[] };
 
 export interface WebSearchOptions {
@@ -73,6 +109,8 @@ export interface WebSearchOptions {
   abortSignal?: AbortSignal;
   /** Test double for the global fetch. */
   fetchImpl?: typeof fetch;
+  /** Test double for the Gateway search backend. */
+  gatewaySearch?: GatewaySearch;
 }
 
 // ------------------------------------------------------------------ cache
@@ -257,6 +295,79 @@ async function wikipedia(query: string, fetchImpl: typeof fetch): Promise<WebRes
   }));
 }
 
+/** The small model that places the Gateway search call (it only copies the query). */
+export const DEFAULT_GATEWAY_SEARCH_MODEL = "google/gemini-2.5-flash-lite";
+
+/**
+ * Perplexity's Search API through the Vercel AI Gateway. The Gateway exposes
+ * it only as a server tool, so a small model is asked to call it once with the
+ * query as given; the tool's own results are returned, never the model's text.
+ * SPORTSCLAW_WEB_SEARCH_GATEWAY_MODEL picks that model.
+ */
+export const perplexityViaGateway: GatewaySearch = async (query, { env, abortSignal }) => {
+  const apiKey = env.AI_GATEWAY_API_KEY?.trim();
+  if (!apiKey) throw new Error("AI_GATEWAY_API_KEY is not set");
+  const baseURL = env.SPORTSCLAW_GATEWAY_BASE_URL?.trim();
+  const gateway = createGateway({ apiKey, ...(baseURL ? { baseURL } : {}) });
+  const model = env.SPORTSCLAW_WEB_SEARCH_GATEWAY_MODEL?.trim() || DEFAULT_GATEWAY_SEARCH_MODEL;
+  const timeout = AbortSignal.timeout(TIMEOUT_MS);
+  const result = await generate({ purpose: "web_search" }, {
+    model: gateway(model),
+    tools: { perplexity_search: gateway.tools.perplexitySearch({ maxResults: MAX_RESULTS, maxTokensPerPage: 512 }) },
+    toolChoice: { type: "tool", toolName: "perplexity_search" },
+    system: "Call perplexity_search exactly once. Use the user's text, unchanged, as the query. Do not answer.",
+    prompt: query,
+    maxRetries: 1,
+    abortSignal: abortSignal ? AbortSignal.any([abortSignal, timeout]) : timeout,
+  });
+  for (const part of result.content) {
+    if (part.type === "tool-error" && part.toolName === "perplexity_search") {
+      throw new Error(part.error instanceof Error ? part.error.message : String(part.error));
+    }
+    if (part.type !== "tool-result" || part.toolName !== "perplexity_search") continue;
+    const output = part.output as
+      | { results?: Array<{ title?: string; url?: string; snippet?: string; date?: string }> }
+      | { error: string; message?: string };
+    if ("error" in output) throw new Error(`${output.error}${output.message ? `: ${output.message}` : ""}`);
+    return (output.results ?? [])
+      .filter((r) => isUsableUrl(r.url))
+      .map((r) => ({
+        title: plain(r.title ?? "", MAX_TITLE_CHARS),
+        url: r.url as string,
+        snippet: plain(r.snippet ?? ""),
+        source: "perplexity" as const,
+        ...(r.date ? { date: r.date } : {}),
+      }));
+  }
+  throw new Error("the search tool was not called");
+};
+
+const STOPWORDS = new Set(
+  ("the and for with from that this what when where which who how are was were has have had does did not " +
+    "his her their its about into over than then them they your you all any can will just more most also " +
+    "dos das des del los las por para com sem que uma como sobre mais seu sua").split(" "),
+);
+
+function terms(text: string): string[] {
+  return text
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 3 && !STOPWORDS.has(t));
+}
+
+/**
+ * Results that share no word with the query. Metasearch engines that are
+ * rate-limited upstream can answer with unrelated pages (shopping, ads); a
+ * chain that takes those as found never falls through to a better backend.
+ */
+export function relevantResults(query: string, results: WebResult[]): WebResult[] {
+  const wanted = new Set(terms(query));
+  if (!wanted.size) return results;
+  return results.filter((r) => terms(`${r.title} ${r.snippet} ${r.url}`).some((t) => wanted.has(t)));
+}
+
 // ------------------------------------------------------------------ chain
 
 export async function runWebSearch(query: string, options: WebSearchOptions = {}): Promise<WebSearchResult> {
@@ -264,11 +375,12 @@ export async function runWebSearch(query: string, options: WebSearchOptions = {}
   if (!text) return { found: false, query, message: "query is required" };
   const env = options.env ?? process.env;
   const fetchImpl = withAbort(options.fetchImpl ?? fetch, options.abortSignal);
-  const cacheKey = `${env.SPORTSCLAW_SEARXNG_URL ?? ""}|${text.toLowerCase().replace(/\s+/g, " ")}`;
-  const cached = options.fetchImpl ? undefined : await cacheGet<WebSearchResult>("search", cacheKey, env);
+  const cacheKey = `${webSearchBackends(env).join(",")}|${env.SPORTSCLAW_SEARXNG_URL ?? ""}|${text.toLowerCase().replace(/\s+/g, " ")}`;
+  const cached = options.fetchImpl || options.gatewaySearch ? undefined : await cacheGet<WebSearchResult>("search", cacheKey, env);
   if (cached) return cached;
   const errors: string[] = [];
   const backends: string[] = [];
+  const timings: Record<string, number> = {};
 
   const wiki = wikipedia(text, fetchImpl).catch((error: unknown) => {
     errors.push(`wikipedia: ${error instanceof Error ? error.message : String(error)}`);
@@ -276,19 +388,31 @@ export async function runWebSearch(query: string, options: WebSearchOptions = {}
   });
 
   let web: WebResult[] = [];
-  const chain: Array<[string, () => Promise<WebResult[]>]> = [];
+  const chain: Array<[WebBackend, () => Promise<WebResult[]>]> = [];
   const searxngUrl = env.SPORTSCLAW_SEARXNG_URL?.trim();
-  if (searxngUrl) chain.push(["searxng", () => searxng(text, searxngUrl, fetchImpl)]);
-  chain.push(["duckduckgo", () => duckduckgo(text, fetchImpl)]);
+  for (const name of webSearchBackends(env)) {
+    if (name === "perplexity") {
+      const search = options.gatewaySearch ?? perplexityViaGateway;
+      chain.push([name, () => search(text, { env, abortSignal: options.abortSignal })]);
+    } else if (name === "searxng") {
+      if (searxngUrl) chain.push([name, () => searxng(text, searxngUrl, fetchImpl)]);
+    } else {
+      chain.push([name, () => duckduckgo(text, fetchImpl)]);
+    }
+  }
   for (const [name, search] of chain) {
+    const started = Date.now();
     try {
-      web = await search();
+      const found = await search();
+      web = relevantResults(text, found);
+      timings[name] = Date.now() - started;
       if (web.length) {
         backends.push(name);
         break;
       }
-      errors.push(`${name}: no results`);
+      errors.push(found.length ? `${name}: ${found.length} results, none about the query` : `${name}: no results`);
     } catch (error) {
+      timings[name] = Date.now() - started;
       errors.push(`${name}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
@@ -311,10 +435,11 @@ export async function runWebSearch(query: string, options: WebSearchOptions = {}
     query: text,
     results,
     backends,
+    backend_ms: timings,
     searched_at: (options.now ?? new Date()).toISOString(),
     ...(errors.length ? { errors } : {}),
   };
   // A result with no web backend behind it (Wikipedia only) is not kept: the web search should be retried.
-  if (!options.fetchImpl && backends.some((b) => b !== "wikipedia")) await cacheSet("search", cacheKey, result, env);
+  if (!options.fetchImpl && !options.gatewaySearch && backends.some((b) => b !== "wikipedia")) await cacheSet("search", cacheKey, result, env);
   return result;
 }

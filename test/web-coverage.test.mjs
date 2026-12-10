@@ -92,7 +92,7 @@ describe("web tools in a turn", () => {
 
   it("searches after a data tool was tried, or at once when no tool covers the question, and asks for citations", async () => {
     await withEnv(async () => {
-      await cacheSet("search", "|heisman voting", { found: true, query: "heisman voting", backends: ["searxng"], searched_at: "x",
+      await cacheSet("search", "searxng,duckduckgo||heisman voting", { found: true, query: "heisman voting", backends: ["searxng"], searched_at: "x",
         results: [{ title: "Heisman", url: "https://heisman.com/vote", snippet: "Final voting", source: "searxng" }] }, env);
       const open = (await engineWith(false)).buildTools(undefined, new Map());
       const direct = await open.web_search.execute({ query: "Heisman voting" });
