@@ -139,7 +139,7 @@ import {
 import { isGuideIntent, generateGuideResponse } from "./guide.js";
 import { createImageTriage } from "./media-triage.js";
 import { classifyQueryComplexity } from "./routing/complexity.js";
-import { createTurnTriage } from "./turn-triage.js";
+import { createTurnTriage, quickLaneThinkingBudget, turnTriageMode, type TurnTriage } from "./turn-triage.js";
 import { recordTokens, tokensUsedToday } from "./token-ledger.js";
 import { createTask, listTasks, completeTask } from "./taskbus.js";
 import { renderChart, type ChartType, type BracketMatch } from "./charts.js";
@@ -1193,6 +1193,7 @@ export class sportsclawEngine {
   private readonly imageTriage = createImageTriage();
   /** Opt-in shadow turn triage (SPORTSCLAW_TURN_TRIAGE=shadow): logged only. */
   private readonly turnTriage = createTurnTriage();
+  private readonly turnTriageMode = turnTriageMode();
   private registry: ToolRegistry;
   private agents: AgentDef[] = [];
   private _generatedImages: GeneratedImage[] = [];
@@ -2197,7 +2198,15 @@ export class sportsclawEngine {
         }
       }
     }
-    if (jevDiscrepancies) return correctAndRecheck(jevDiscrepancies);
+    if (jevDiscrepancies) {
+      // "flag": the decision verifier's contradiction is traced and the draft
+      // stands, as the generative checker's flags do under "retain".
+      if (settings.generativeAction === "flag") {
+        if (this._verifyNotes) this._verifyNotes.flagged = jevDiscrepancies.map((d) => stripInternalEvidenceArtifacts(d.claim).slice(0, 300));
+        return draft;
+      }
+      return correctAndRecheck(jevDiscrepancies);
+    }
 
     // A verdict that will not parse is the checker misbehaving, not a finding
     // about the draft. Ask once more before deciding the check cannot run.
@@ -2350,7 +2359,7 @@ export class sportsclawEngine {
         }
         if (params.correctionAttempted) return unavailable;
         // The existing single correction; its recheck runs the factual check, then this review.
-        if (settings.provider !== "generative" || strict || settings.generativeAction === "correct") return await correctAndRecheck(mismatches);
+        if (settings.generativeAction !== "flag" && (settings.provider !== "generative" || strict || settings.generativeAction === "correct")) return await correctAndRecheck(mismatches);
         if (this._verifyNotes) this._verifyNotes.flagged = mismatches.map((d) => stripInternalEvidenceArtifacts(d.claim).slice(0, 300));
         return draft;
       } catch (e) {
@@ -2392,7 +2401,7 @@ export class sportsclawEngine {
       if (settings.generativeAction === "correct") return await correctAndRecheck(actionable);
       // Public-data mode never keeps a flagged draft: the Jev path keeps its own
       // correct-and-recheck for the source-free check it routed here; otherwise refuse.
-      if (strict) return settings.provider !== "generative" ? await correctAndRecheck(actionable) : unavailable;
+      if (strict && settings.generativeAction !== "flag") return settings.provider !== "generative" ? await correctAndRecheck(actionable) : unavailable;
 
       if (this.config.verbose) {
         console.error(
@@ -5598,9 +5607,13 @@ export class sportsclawEngine {
       console.error("[sportsclaw] YOLO MODE — autonomous execution, zero interactive gates");
     }
 
-    // --- Opt-in shadow turn triage: logged next to the current heuristics, never awaited ---
-    // It changes nothing in this turn; the paired log calibrates each question
-    // before any of them replaces its heuristic. The prompt text is not logged.
+    // --- Opt-in turn triage: logged next to the current heuristics ---
+    // Shadow mode changes nothing in this turn; the paired log calibrates each
+    // question before any of them replaces its heuristic. Lanes mode also lets
+    // a confident quick lookup run the answer pass with a small thinking
+    // budget. It runs beside routing and is read just before the answer pass.
+    // The prompt text is not logged.
+    let triagePending: Promise<TurnTriage | undefined> | undefined;
     if (this.turnTriage) {
       const priorTurns = this.messages.filter(
         (m) => (m.role === "user" || m.role === "assistant") && !String(m.content).startsWith("[MEMORY]")
@@ -5612,7 +5625,8 @@ export class sportsclawEngine {
         guide: isGuideIntent(sanitizedPrompt),
         followUp: priorTurns.length > 0,
       };
-      void this.turnTriage(sanitizedPrompt, recentUserMessages).then((triage) => {
+      triagePending = this.turnTriage(sanitizedPrompt, recentUserMessages).catch(() => undefined);
+      void triagePending.then((triage) => {
         if (triage) console.error(`[sportsclaw] turn_triage ${JSON.stringify({ ...triage, heuristics })}`);
       });
     }
@@ -6595,6 +6609,10 @@ export class sportsclawEngine {
         });
       }
     };
+    const mainThinkingBudget = await quickLaneThinkingBudget(this.turnTriageMode, triagePending, this.config.thinkingBudget);
+    if (mainThinkingBudget !== this.config.thinkingBudget) {
+      console.error(`[sportsclaw] turn_lane ${JSON.stringify({ lane: "quick", thinkingBudget: mainThinkingBudget })}`);
+    }
     const callLLM = (messagesOverride?: Message[]) =>
       mainCall({ purpose: "chat" }, {
         model: this.mainModel,
@@ -6625,7 +6643,7 @@ export class sportsclawEngine {
         prepareStep: ({ stepNumber }) => wrapUpStep(stepNumber, this.config.maxTurns, mainSystem),
         maxOutputTokens: budgets.main,
         ...(() => {
-          const opts = buildProviderOptions(this.config.provider, this.config.thinkingBudget);
+          const opts = buildProviderOptions(this.config.provider, mainThinkingBudget);
           return opts ? { providerOptions: opts } : {};
         })(),
         experimental_onToolCallStart: ({ toolCall }) => {

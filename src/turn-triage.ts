@@ -10,7 +10,12 @@
  * visual-intent and guide-intent patterns, "any prior turn is a follow-up",
  * the router's discarded needs_clarification, and slip relevance.
  *
- * SPORTSCLAW_TURN_TRIAGE=shadow enables it; SPORTSCLAW_TURN_TRIAGE_DATA_POLICY
+ * SPORTSCLAW_TURN_TRIAGE=shadow enables it. SPORTSCLAW_TURN_TRIAGE=lanes logs the
+ * same way and also acts on one question: a confident quick lookup ("what time
+ * is the Lakers game", "Celtics score") runs the answer pass with a small
+ * thinking budget (SPORTSCLAW_QUICK_THINKING_BUDGET, default 1024). Every
+ * other turn, and every turn whose triage is missing or late, keeps the
+ * configured budget. SPORTSCLAW_TURN_TRIAGE_DATA_POLICY
  * must be cloud_allowed, because the current message and up to three earlier
  * user messages are sent to the provider (Gemini Decisions by default, or Jev
  * with SPORTSCLAW_TURN_TRIAGE_PROVIDER=jev). Failures return undefined.
@@ -23,6 +28,12 @@ import { decide } from "./inference/decide.js";
 export const TURN_TRIAGE_ENV = "SPORTSCLAW_TURN_TRIAGE";
 export const TURN_TRIAGE_PROVIDER_ENV = "SPORTSCLAW_TURN_TRIAGE_PROVIDER";
 export const TURN_TRIAGE_DATA_POLICY_ENV = "SPORTSCLAW_TURN_TRIAGE_DATA_POLICY";
+export const QUICK_THINKING_BUDGET_ENV = "SPORTSCLAW_QUICK_THINKING_BUDGET";
+/** Probability at or above which a turn counts as a quick lookup. */
+export const QUICK_LOOKUP_THRESHOLD = 0.85;
+/** How long the answer pass waits for a triage still in flight; it has been running since the turn began. */
+export const QUICK_LANE_WAIT_MS = 300;
+const DEFAULT_QUICK_THINKING_BUDGET = 1024;
 
 const MODELS = { jev: "jev-1.14.0", gemini: "gemini-decision-1" } as const;
 
@@ -52,6 +63,10 @@ export const TURN_TRIAGE_QUESTIONS = {
     "Is the current message asking how to use this sports assistant itself (what it can do, supported sports, " +
       "setup, alerts or subscriptions, premium access), rather than asking about sports?"
   ),
+  quick_lookup: noul(
+    "Is the current message a quick factual lookup that one data read answers, such as a score, a start time, " +
+      "a schedule, a standing, a single stat or a current price, with no analysis, comparison, prediction or advice asked?"
+  ),
   touches_slip: noul(
     "Does the current message ask to create, change, review or discuss the user's bet slip or betting ticket?"
   ),
@@ -78,7 +93,7 @@ export function createTurnTriage(
   env: Record<string, string | undefined> = process.env,
   options: TriageOptions = {}
 ): TurnTriageRunner | undefined {
-  if (env[TURN_TRIAGE_ENV] !== "shadow") return undefined;
+  if (turnTriageMode(env) === "off") return undefined;
   if (env[TURN_TRIAGE_DATA_POLICY_ENV] !== "cloud_allowed") return undefined;
   const provider = env[TURN_TRIAGE_PROVIDER_ENV] || "gemini";
   if (provider !== "gemini" && provider !== "jev") return undefined;
@@ -114,4 +129,40 @@ export function createTurnTriage(
       return undefined;
     }
   };
+}
+
+/** off, shadow (log only) or lanes (log, and quick lookups think less). */
+export function turnTriageMode(env: Record<string, string | undefined> = process.env): "off" | "shadow" | "lanes" {
+  const mode = env[TURN_TRIAGE_ENV];
+  return mode === "shadow" || mode === "lanes" ? mode : "off";
+}
+
+/**
+ * The thinking budget for this turn's answer pass. Only lanes mode changes it,
+ * only for a confident quick lookup that is not also a betting,
+ * visual or clarification turn, and never above the configured budget. A
+ * triage that is missing, failed or still running after QUICK_LANE_WAIT_MS
+ * keeps the configured budget.
+ */
+export async function quickLaneThinkingBudget(
+  mode: "off" | "shadow" | "lanes",
+  pending: Promise<TurnTriage | undefined> | undefined,
+  configured: number,
+  env: Record<string, string | undefined> = process.env,
+  waitMs: number = QUICK_LANE_WAIT_MS
+): Promise<number> {
+  if (mode !== "lanes" || !pending || configured <= 0) return configured;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), waitMs); });
+  const triage = await Promise.race([pending.catch(() => undefined), late]);
+  if (timer) clearTimeout(timer);
+  if (!triage) return configured;
+  const a = triage.answers;
+  const quick = a.quick_lookup >= QUICK_LOOKUP_THRESHOLD &&
+    a.betting < 0.5 && a.wants_visual < 0.5 && a.needs_clarification < 0.5;
+  if (!quick) return configured;
+  const raw = env[QUICK_THINKING_BUDGET_ENV]?.trim();
+  const parsed = raw ? Number(raw) : DEFAULT_QUICK_THINKING_BUDGET;
+  const budget = Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : DEFAULT_QUICK_THINKING_BUDGET;
+  return Math.min(configured, budget);
 }

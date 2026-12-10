@@ -288,6 +288,14 @@ describe("contradiction reaches correction", () => {
     );
   });
 
+  it("keeps the draft and makes no correction when the action is flag", async () => {
+    const { transport, calls } = recorder(() => jsonResponse(jevBody({ factual_support: { choice: "contradicted", confidence: 1 } })));
+    const { engine, model } = fixture({ replies: ["Should never be used."], verifier: optIn(transport, { generativeAction: "flag" }) });
+    assert.equal(await engine.validateResponseEvidence(input), input.draft);
+    assert.equal(model.doGenerateCalls.length, 0);
+    assert.equal(calls.length, 1);
+  });
+
   it("hands fixed criterion descriptions to the corrector, not invented quotes", async () => {
     const { transport } = recorder((n) =>
       jsonResponse(n === 1 ? jevBody({ "*": { choice: "contradicted", confidence: 1 } }) : jevBody())

@@ -115,7 +115,7 @@ export function resolveEvidenceVerifierSettings(
   const dataPolicy = pick("dataPolicy", config?.dataPolicy, env.SPORTSCLAW_EVIDENCE_DATA_POLICY, ["local_only", "cloud_allowed"] as const, "local_only");
   // An invalid action is reported here and refused by the engine before any
   // verifier call: silently retaining would hide a deployment misconfiguration.
-  const generativeAction = pick("generativeAction", config?.generativeAction, env.SPORTSCLAW_EVIDENCE_ACTION, ["retain", "correct"] as const, "retain");
+  const generativeAction = pick("generativeAction", config?.generativeAction, env.SPORTSCLAW_EVIDENCE_ACTION, ["retain", "correct", "flag"] as const, "retain");
 
   const rawModel = (config?.model ?? env.SPORTSCLAW_EVIDENCE_MODEL)?.trim();
   let model = gemini ? GEMINI_MODEL : DEFAULT_JEV_MODEL;

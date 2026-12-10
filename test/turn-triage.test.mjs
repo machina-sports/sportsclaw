@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 
 import { GEMINI_DECISIONS_ENDPOINT } from "../dist/gemini-decision-client.js";
-import { createTurnTriage, TURN_TRIAGE_QUESTIONS } from "../dist/turn-triage.js";
+import { createTurnTriage, quickLaneThinkingBudget, turnTriageMode, TURN_TRIAGE_QUESTIONS } from "../dist/turn-triage.js";
 
 const ENV = {
   SPORTSCLAW_TURN_TRIAGE: "shadow",
@@ -60,9 +60,46 @@ describe("createTurnTriage", () => {
 });
 
 describe("engine wiring", () => {
-  it("starts triage without awaiting it and logs no prompt text", () => {
+  it("starts triage beside routing, reads it only before the answer pass, and logs no prompt text", () => {
     const source = readFileSync(new URL("../dist/engine.js", import.meta.url), "utf8");
-    assert.match(source, /void this\.turnTriage\(sanitizedPrompt, recentUserMessages\)\.then/);
+    assert.match(source, /triagePending = this\.turnTriage\(sanitizedPrompt, recentUserMessages\)\.catch/);
+    assert.match(source, /void triagePending\.then/);
+    assert.match(source, /await quickLaneThinkingBudget\(this\.turnTriageMode, triagePending/);
     assert.doesNotMatch(source, /turn_triage \$\{JSON\.stringify\(\{[^}]*sanitizedPrompt/);
+  });
+});
+
+describe("quick lane (SPORTSCLAW_TURN_TRIAGE=lanes)", () => {
+  const triage = (answers) => Promise.resolve({
+    provider: "gemini", latencyMs: 120,
+    answers: { depends_on_history: 0.1, needs_clarification: 0.1, betting: 0.1, live_game: 0.1, wants_visual: 0.1, product_help: 0.1, quick_lookup: 0.1, touches_slip: 0.1, ...answers },
+  });
+
+  it("is a mode of its own and still builds the triage", () => {
+    assert.equal(turnTriageMode({ SPORTSCLAW_TURN_TRIAGE: "lanes" }), "lanes");
+    assert.equal(turnTriageMode({ SPORTSCLAW_TURN_TRIAGE: "gate" }), "off");
+    assert.equal(typeof createTurnTriage({ ...ENV, SPORTSCLAW_TURN_TRIAGE: "lanes" }), "function");
+  });
+
+  it("asks the quick lookup question", () => {
+    assert.ok(TURN_TRIAGE_QUESTIONS.quick_lookup);
+  });
+
+  it("thinks less only for a confident quick lookup in lanes mode", async () => {
+    assert.equal(await quickLaneThinkingBudget("lanes", triage({ quick_lookup: 0.95 }), 8192, {}), 1024);
+    assert.equal(await quickLaneThinkingBudget("lanes", triage({ quick_lookup: 0.95 }), 8192, { SPORTSCLAW_QUICK_THINKING_BUDGET: "0" }), 0);
+    assert.equal(await quickLaneThinkingBudget("lanes", triage({ quick_lookup: 0.95 }), 512, {}), 512);
+    assert.equal(await quickLaneThinkingBudget("shadow", triage({ quick_lookup: 0.95 }), 8192, {}), 8192);
+    assert.equal(await quickLaneThinkingBudget("lanes", triage({ quick_lookup: 0.6 }), 8192, {}), 8192);
+    assert.equal(await quickLaneThinkingBudget("lanes", triage({ quick_lookup: 0.95, betting: 0.9 }), 8192, {}), 8192);
+    assert.equal(await quickLaneThinkingBudget("lanes", triage({ quick_lookup: 0.95, wants_visual: 0.9 }), 8192, {}), 8192);
+  });
+
+  it("keeps the configured budget when triage is missing, failed or late", async () => {
+    assert.equal(await quickLaneThinkingBudget("lanes", undefined, 8192, {}), 8192);
+    assert.equal(await quickLaneThinkingBudget("lanes", Promise.resolve(undefined), 8192, {}), 8192);
+    assert.equal(await quickLaneThinkingBudget("lanes", Promise.reject(new Error("x")), 8192, {}), 8192);
+    const slow = new Promise((resolve) => setTimeout(() => resolve({ answers: { quick_lookup: 1 } }), 200));
+    assert.equal(await quickLaneThinkingBudget("lanes", slow, 8192, {}, 20), 8192);
   });
 });
