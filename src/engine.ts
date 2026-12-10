@@ -253,7 +253,7 @@ export const REPEATED_CALL_NOTE =
  * first rows). Undefined when it is not JSON, has no array, or is too big to
  * store; the caller then falls back to the head slice.
  */
-function storeOversizedJson(store: ToolResultStore, toolName: string, content: string, completeFixtures = false): string | undefined {
+function storeOversizedJson(store: ToolResultStore, toolName: string, content: string): string | undefined {
   let value: unknown;
   try {
     value = JSON.parse(content);
@@ -263,24 +263,23 @@ function storeOversizedJson(store: ToolResultStore, toolName: string, content: s
   if (!hasQueryableRows(value)) return undefined;
   const id = store.put(toolName, value, content.length);
   if (id === undefined) return undefined;
-  if (completeFixtures) {
-    const shape = findArrays(value)[0];
-    const columns = new Set(shape?.columns ?? []);
-    if (shape && columns.has("start_time") && columns.has("status") &&
-        (columns.has("name") || columns.has("competitors"))) {
-      const fields = ["id", "event_id", "name", "short_name", "start_time", "date", "status", "status_detail",
-        "competition", "competitors", "home", "away", "scores"].filter((field) => columns.has(field));
-      // Reuse the bounded reader. Show every fixture, not a misleading first
-      // page; non-fixture metadata remains in the same authorized store.
-      const projected = queryToolResult(store, { result_id: id, path: shape.path, fields, limit: TOOL_RESULT_MAX_ROWS }, TOOL_OUTPUT_CHAR_CAP);
-      try {
-        const rows = JSON.parse(projected) as { total_rows?: number; returned_rows?: number };
-        if (rows.total_rows === shape.rows && rows.returned_rows === shape.rows) {
-          const view = `${TOOL_OUTPUT_TRUNCATED_MARKER}: field projection only; all ${shape.rows} fixture rows from ${shape.path} are retained. Other fields omitted. Full original: result_id "${id}" via ${QUERY_TOOL_RESULT_TOOL}.]\n${projected}`;
-          if (view.length <= TOOL_OUTPUT_CHAR_CAP) return view;
-        }
-      } catch { /* A byte-limited projection retains the explicit overview below. */ }
-    }
+  // Every fixture row, projected to its key fields, so the latest game is never cut off.
+  const shape = findArrays(value)[0];
+  const columns = new Set(shape?.columns ?? []);
+  if (shape && columns.has("start_time") && columns.has("status") &&
+      (columns.has("name") || columns.has("competitors"))) {
+    const fields = ["id", "event_id", "name", "short_name", "start_time", "date", "status", "status_detail",
+      "competition", "competitors", "home", "away", "scores"].filter((field) => columns.has(field));
+    // Reuse the bounded reader. Show every fixture, not a misleading first
+    // page; non-fixture metadata remains in the same authorized store.
+    const projected = queryToolResult(store, { result_id: id, path: shape.path, fields, limit: TOOL_RESULT_MAX_ROWS }, TOOL_OUTPUT_CHAR_CAP);
+    try {
+      const rows = JSON.parse(projected) as { total_rows?: number; returned_rows?: number };
+      if (rows.total_rows === shape.rows && rows.returned_rows === shape.rows) {
+        const view = `${TOOL_OUTPUT_TRUNCATED_MARKER}: field projection only; all ${shape.rows} fixture rows from ${shape.path} are retained. Other fields omitted. Full original: result_id "${id}" via ${QUERY_TOOL_RESULT_TOOL}.]\n${projected}`;
+        if (view.length <= TOOL_OUTPUT_CHAR_CAP) return view;
+      }
+    } catch { /* A byte-limited projection retains the explicit overview below. */ }
   }
   return (
     `${TOOL_OUTPUT_TRUNCATED_MARKER}: this result is ${content.length.toLocaleString()} chars, over the ` +
@@ -2707,7 +2706,7 @@ export class sportsclawEngine {
             const totalChars = result.content.length;
             // JSON with rows: keep it whole harness-side and show an overview
             // the model can follow up on with query_tool_result (#176).
-            const overview = storeOversizedJson(resultStore, spec.name, result.content, this.publicDataMode());
+            const overview = storeOversizedJson(resultStore, spec.name, result.content);
             if (overview !== undefined) {
               succeededToolResultsThisTurn?.set(signature, overview);
               return overview;
