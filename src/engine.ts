@@ -6225,10 +6225,14 @@ export class sportsclawEngine {
       const skill = this.registry.getSkillName(name);
       return !name.startsWith("mcp__") && skill !== undefined && advisorySkills.has(skill);
     }), ...publicPool, ...webTools])] : undefined;
-    // Public-data mode: the reader of this turn's stored results joins any route
-    // that keeps a schema-owned data executor, unless the caller allowlist removed
-    // it. It reads only results of its own call's executable tools (withExecutors).
-    const readerOffered = this.publicDataMode() && QUERY_TOOL_RESULT_TOOL in tools;
+    // The reader of this turn's stored results joins any route that keeps a
+    // schema-owned data executor, unless the caller allowlist removed it: an
+    // oversized result is shown as an overview that points at query_tool_result,
+    // so without the reader the data behind it (e.g. a final score) is
+    // unreachable and a model may fill the gap. It reads only results of its
+    // own call's executable tools (withExecutors). Advisory routes drop tools
+    // with no skill, so the reader is added back here for every routing mode.
+    const readerOffered = QUERY_TOOL_RESULT_TOOL in tools;
     const withReader = (names: string[] | undefined): string[] | undefined =>
       readerOffered && names && !names.includes(QUERY_TOOL_RESULT_TOOL) &&
       names.some((name) => !name.startsWith("mcp__") && this.registry.getSkillName(name) !== undefined)

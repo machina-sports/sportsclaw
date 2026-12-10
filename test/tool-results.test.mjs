@@ -371,3 +371,21 @@ test("the store evicts oldest entries by count and by total size, and rejects on
   assert.equal(bySize.put("t", "huge", 101), undefined);
   assert.equal(bySize.get("r2").value, "b", "a rejected value evicts nothing");
 });
+
+test("a schedule preview keeps each side's team, score and winner instead of array(2)", () => {
+  const game = (id, away, home, as, hs) => ({
+    id, name: `${away} at ${home}`, status_detail: "Final", game_date: "2026-12-08",
+    competitors: [
+      { home_away: "away", team: { abbreviation: away, display_name: away }, score: as, winner: as > hs },
+      { homeAway: "home", team: { abbreviation: home, displayName: home }, score: { value: hs, displayValue: String(hs) }, winner: hs > as },
+    ],
+  });
+  const overview = JSON.parse(buildResultOverview("r2", { data: { events: [game("401937080", "SA", "MEM", 109, 91), game("2", "BOS", "SA", 105, 126), game("3", "SA", "DAL", 99, 101)] } }, 40_000));
+  assert.deepEqual(overview.preview.first_rows[0].competitors, [
+    { abbreviation: "SA", display_name: "SA", home_away: "away", score: 109, winner: true },
+    { abbreviation: "MEM", displayName: "MEM", homeAway: "home", score: "91", winner: false },
+  ]);
+  // Long lists are row sets, not a game's sides: they keep the generic description.
+  const many = { data: { events: Array.from({ length: 12 }, (_, e) => ({ id: String(e), competitors: Array.from({ length: 8 }, (_, i) => ({ score: i })) })) } };
+  assert.equal(JSON.parse(buildResultOverview("r3", many, 1)).preview.first_rows[0].competitors, "array(8)");
+});
