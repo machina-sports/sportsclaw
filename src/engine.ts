@@ -1221,6 +1221,21 @@ const SLIP_UNAVAILABLE_TEXT = "I could not prepare a reliable draft proposal. Pl
 const ARTIFACT_PREPARED_TEXT = "I prepared the requested report as a separate document.";
 const SLIP_CLARIFY_TEXT = "Please clarify which draft or selection you want me to work with.";
 
+/** The user's message before the current one, as plain text (memory injections skipped). */
+export function previousUserText(messages: ReadonlyArray<{ role: string; content: unknown }>): string | undefined {
+  const texts = messages
+    .filter((m) => m.role === "user")
+    .map((m) =>
+      typeof m.content === "string"
+        ? m.content
+        : Array.isArray(m.content)
+          ? m.content.map((p) => (p && typeof p === "object" && "text" in p && typeof p.text === "string" ? p.text : "")).join(" ")
+          : "",
+    )
+    .filter((t) => t.trim() !== "" && !t.startsWith("[MEMORY]"));
+  return texts.length >= 2 ? texts[texts.length - 2].slice(0, 1_000) : undefined;
+}
+
 export class sportsclawEngine {
   private mainModel: ResolvedModel;
   private mainModelId: string;
@@ -6103,12 +6118,35 @@ export class sportsclawEngine {
       }
     }
     emitProgress?.({ type: "phase", label: "Routing to skills" });
-    const routing = await this.resolveActiveToolsForPrompt(
+    let routing = await this.resolveActiveToolsForPrompt(
       sanitizedPrompt,
       Object.keys(tools),
       memoryBlock,
       options?.abortSignal
     );
+    // A short follow-up ("go get it", "only 5 games?") names no sport, so a
+    // decision router advises no data tools and the turn can only refuse or
+    // search the web. Ask once more with the previous question in front of it,
+    // only where the operator lets the router see recent user messages at all.
+    if (
+      isFollowUp &&
+      routing.routeMeta?.routing?.reasonCode === "advisory_no_tools" &&
+      resolveSkillRoutingSettings(this.config.routing).includeRecentContext
+    ) {
+      const previous = previousUserText(this.messages);
+      if (previous) {
+        const again = await this.resolveActiveToolsForPrompt(
+          `${previous}\n${sanitizedPrompt}`,
+          Object.keys(tools),
+          memoryBlock,
+          options?.abortSignal
+        );
+        if (again.routeMeta?.routing?.status === "selected") {
+          if (this.config.verbose) console.error("[sportsclaw] follow-up re-routed with the previous question");
+          routing = again;
+        }
+      }
+    }
     if (routing.routeMeta?.llmUsage) this.notePass("router", routing.routeMeta.llmUsage);
 
     // --- Opt-in routing refusal -------------------------------------------

@@ -107,6 +107,8 @@ class HostedHistoryRelayTest(unittest.IsolatedAsyncioTestCase):
         stack.enter_context(mock.patch.object(relay_server, "SPORTSCLAW_ENTRY", str(Path(__file__).resolve().parents[2] / "dist" / "index.js")))
         stack.enter_context(mock.patch.object(relay_server.asyncio, "create_subprocess_exec", self._spawn))
         stack.enter_context(mock.patch("query_runtime.os.killpg"))
+        # The MCP cache warm-up would be one more child process in every test.
+        stack.enter_context(mock.patch.object(relay_server, "MCP_WARM_SECONDS", 0))
         self.client = TestClient(TestServer(relay_server.create_app()))
         await self.client.start_server()
 
@@ -643,6 +645,17 @@ class HostedHistoryRelayTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await skills.json(), {"status": True, "skills": []})
 
     # -- discovery ---------------------------------------------------------
+
+    async def test_mcp_cache_is_warmed_at_start_when_enabled(self):
+        await self.client.close()
+        with mock.patch.object(relay_server, "MCP_WARM_SECONDS", 3600):
+            self.client = TestClient(TestServer(relay_server.create_app()))
+            await self.client.start_server()
+            for _ in range(50):
+                if self.launches:
+                    break
+                await asyncio.sleep(0.01)
+        self.assertEqual(self.launches[0]["cmd"][2:], ["mcp", "warm"])
 
     async def test_capabilities_advertise_caller_history_contract_and_limits(self):
         response = await self.client.get("/api/capabilities", headers=AUTH)

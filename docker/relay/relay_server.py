@@ -1412,8 +1412,43 @@ def _build_env(body: dict | None = None) -> dict[str, str]:
 # App factory
 # ---------------------------------------------------------------------------
 
+# Seconds between MCP cache warm-ups (0 turns them off). The engine caches each
+# server's tools and pod inventory for an hour; a query that finds no fresh
+# cache rediscovers them, ~5 s on a new pod. Warming at start and every 45 min
+# keeps the cache fresh, so no question pays that.
+MCP_WARM_SECONDS = int(os.environ.get("RELAY_MCP_WARM_SECONDS", "2700"))
+
+
+async def _warm_mcp_cache(app: web.Application) -> None:
+    while True:
+        try:
+            stdout, _stderr, code = await buffered(
+                [SPORTSCLAW_BIN, SPORTSCLAW_ENTRY, "mcp", "warm"], _build_env(), 60)
+            log(f"mcp warm: exit={code} {stdout.decode(errors='replace').strip()[:200]}")
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # A failed warm-up only means the next query discovers.
+            log(f"mcp warm: failed ({type(e).__name__})")
+        await asyncio.sleep(MCP_WARM_SECONDS)
+
+
+async def _start_mcp_warm(app: web.Application) -> None:
+    if MCP_WARM_SECONDS > 0:
+        app["mcp_warm"] = asyncio.create_task(_warm_mcp_cache(app))
+
+
+async def _stop_mcp_warm(app: web.Application) -> None:
+    task = app.get("mcp_warm")
+    if task is not None:
+        task.cancel()
+
+
 def create_app() -> web.Application:
     app = web.Application()
+    # Test doubles of web.Application may have no lifecycle signals.
+    if hasattr(app, "on_startup") and hasattr(app, "on_cleanup"):
+        app.on_startup.append(_start_mcp_warm)
+        app.on_cleanup.append(_stop_mcp_warm)
     app.router.add_get("/health", health)
     app.router.add_get("/api/skills", list_skills)
     app.router.add_get("/api/capabilities", capabilities)
