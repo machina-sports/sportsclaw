@@ -73,7 +73,7 @@ SPARSE = dict(CARD, id="2", slug="", eventSlug=None, status="closed", volume=Non
                                             {"name": "C", "price": 0.5}, {"name": "D", "price": 0.25}])
 HISTORY = [{"role": "user", "content": "earlier"}, {"role": "assistant", "content": "Noted."}]
 PROSE = "Flamengo are favored at 62 percent."
-PRIVATE_MARKERS = ("PRIVATE_QUESTION", "PRIVATE_OUTCOME", "PRIVATE_CASE")
+PRIVATE_MARKERS = ("PRIVATE_QUESTION", "PRIVATE_OUTCOME", "PRIVATE_CASE", "PRIVATE_PLAYER")
 
 ARTIFACT_TURN = {"contract": "artifact-turn-v1", "nonce": "nonce_artifact_abc12345"}
 ARTIFACT_RESULT = dict(ARTIFACT_TURN, artifact=None, reasonCode=None)
@@ -155,6 +155,8 @@ def setUpModule():
     import relay_server as relay  # noqa: E402
     import market_contract as contract  # noqa: E402
     import slip_contract as slips  # noqa: E402
+    # The relay reads its CLI path once, at import; another test module may have imported it first.
+    relay.SPORTSCLAW_ENTRY = os.environ["SPORTSCLAW_ENTRY"]
     relay_server, market_contract, slip_contract = relay, contract, slips
 
 

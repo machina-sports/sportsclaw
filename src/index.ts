@@ -116,6 +116,7 @@ import { validateCallerHistory, validateSessionId } from "./caller-history.js";
 import { parseSlipTurnInput, type SlipTurnResult } from "./slip-output.js";
 import { parseArtifactTurnInput, type ArtifactTurnResult } from "./artifact-output.js";
 import { parseMarketTurnInput, type MarketTurnResult } from "./market-cards.js";
+import { parseStatTurnInput, type StatTurnResult } from "./stat-cards.js";
 import {
   loadConfig,
   resolveConfig,
@@ -2435,6 +2436,8 @@ export function buildOneShotRunOptions(params: {
   onArtifactResult?: RunOptions["onArtifactResult"];
   market?: RunOptions["market"];
   onMarketResult?: RunOptions["onMarketResult"];
+  stat?: RunOptions["stat"];
+  onStatResult?: RunOptions["onStatResult"];
 }): RunOptions {
   return {
     ...(params.historyMode ? { historyMode: params.historyMode } : {}),
@@ -2454,6 +2457,8 @@ export function buildOneShotRunOptions(params: {
     ...(params.onArtifactResult ? { onArtifactResult: params.onArtifactResult } : {}),
     ...(params.market !== undefined ? { market: params.market } : {}),
     ...(params.onMarketResult ? { onMarketResult: params.onMarketResult } : {}),
+    ...(params.stat !== undefined ? { stat: params.stat } : {}),
+    ...(params.onStatResult ? { onStatResult: params.onStatResult } : {}),
   };
 }
 
@@ -2463,13 +2468,15 @@ export function oneShotResultEvent(
   slip?: SlipTurnResult,
   artifact?: ArtifactTurnResult,
   market?: MarketTurnResult,
-): { type: "result"; text: string; slip?: SlipTurnResult; artifact?: ArtifactTurnResult; market?: MarketTurnResult } {
+  stat?: StatTurnResult,
+): { type: "result"; text: string; slip?: SlipTurnResult; artifact?: ArtifactTurnResult; market?: MarketTurnResult; stat?: StatTurnResult } {
   return {
     type: "result",
     text,
     ...(slip !== undefined ? { slip } : {}),
     ...(artifact !== undefined ? { artifact } : {}),
     ...(market !== undefined ? { market } : {}),
+    ...(stat !== undefined ? { stat } : {}),
   };
 }
 
@@ -2533,7 +2540,7 @@ export function takeOneShotHistory(
   args: string[],
   historyMode: RunOptions["historyMode"],
   readStdin: () => string = () => readFileSync(0, "utf-8"),
-): Pick<RunOptions, "history" | "images" | "slip" | "artifact" | "market"> | undefined {
+): Pick<RunOptions, "history" | "images" | "slip" | "artifact" | "market" | "stat"> | undefined {
   const idx = args.indexOf("--history-stdin");
   if (idx < 0) return undefined;
   if (historyMode !== "caller") throw new Error("--history-stdin requires --history-mode caller");
@@ -2547,11 +2554,13 @@ export function takeOneShotHistory(
     throw new Error("--history-stdin expects a JSON object with a history array");
   }
   const keys = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? Object.keys(parsed) : [];
-  const allowed = new Set(["history", "images", "slip", "artifact", "market"]);
+  const allowed = new Set(["history", "images", "slip", "artifact", "market", "stat"]);
   if (!keys.includes("history") || keys.some((key) => !allowed.has(key))) {
-    throw new Error("--history-stdin expects a JSON object with a history array, optional images, slip, artifact and market");
+    throw new Error("--history-stdin expects a JSON object with a history array, optional images, slip, artifact, market and stat");
   }
-  const { history, images, slip, artifact, market } = parsed as { history: unknown; images?: unknown; slip?: unknown; artifact?: unknown; market?: unknown };
+  const { history, images, slip, artifact, market, stat } = parsed as { history: unknown; images?: unknown; slip?: unknown; artifact?: unknown; market?: unknown; stat?: unknown };
+  const statInput = stat === undefined ? undefined : parseStatTurnInput(stat);
+  if (stat !== undefined && !statInput) throw new Error("--history-stdin stat must be a valid stat-turn-v1 input");
   const marketInput = market === undefined ? undefined : parseMarketTurnInput(market);
   if (market !== undefined && !marketInput) throw new Error("--history-stdin market must be a valid market-turn-v1 input");
   const slipInput = slip === undefined ? undefined : parseSlipTurnInput(slip);
@@ -2571,6 +2580,7 @@ export function takeOneShotHistory(
     ...(slipInput ? { slip: slipInput } : {}),
     ...(artifactInput ? { artifact: artifactInput } : {}),
     ...(marketInput ? { market: marketInput } : {}),
+    ...(statInput ? { stat: statInput } : {}),
   };
 }
 
@@ -2582,7 +2592,7 @@ export function takeOneShotHistory(
 export function takeOneShotConversation(
   args: string[],
   readStdin?: () => string,
-): Pick<RunOptions, "historyMode" | "sessionId" | "history" | "images" | "slip" | "artifact" | "market"> {
+): Pick<RunOptions, "historyMode" | "sessionId" | "history" | "images" | "slip" | "artifact" | "market" | "stat"> {
   const sessionId = takeOneShotSessionId(args);
   const historyIdx = args.indexOf("--history-mode");
   const historyMode = historyIdx >= 0 ? args[historyIdx + 1] : "engine";
@@ -2968,6 +2978,7 @@ async function cmdQuery(args: string[]): Promise<void> {
       let slipResult: SlipTurnResult | undefined;
       let artifactResult: ArtifactTurnResult | undefined;
       let marketResult: MarketTurnResult | undefined;
+      let statResult: StatTurnResult | undefined;
       const result = await runOneShotEngine(engine, prompt, {
         historyMode,
         userId,
@@ -3002,6 +3013,14 @@ async function cmdQuery(args: string[]): Promise<void> {
               },
             }
           : {}),
+        ...(conversation.stat !== undefined
+          ? {
+              onStatResult: (typed: StatTurnResult) => {
+                if (statResult !== undefined) throw new Error("duplicate stat result");
+                statResult = typed;
+              },
+            }
+          : {}),
       });
       if (conversation.slip !== undefined && slipResult === undefined) {
         throw new Error("slip result missing");
@@ -3012,6 +3031,9 @@ async function cmdQuery(args: string[]): Promise<void> {
       if (conversation.market !== undefined && marketResult === undefined) {
         throw new Error("market result missing");
       }
+      if (conversation.stat !== undefined && statResult === undefined) {
+        throw new Error("stat result missing");
+      }
       const formatted = formatResponse(result, formatArg as any);
       for (const img of engine.generatedImages) {
         emitNdjson({ type: "image", data: img.data, mimeType: img.mimeType, prompt: img.prompt });
@@ -3020,7 +3042,7 @@ async function cmdQuery(args: string[]): Promise<void> {
         emitNdjson({ type: "video", data: vid.data, mimeType: vid.mimeType, prompt: vid.prompt });
       }
       await emitManifest();
-      emitNdjson(oneShotResultEvent(formatted.text, slipResult, artifactResult, marketResult));
+      emitNdjson(oneShotResultEvent(formatted.text, slipResult, artifactResult, marketResult, statResult));
       // The relay answers on the result line; the memory write started after the answer finishes here.
       await engine.settleDeferredMemory();
       await exitAfterStdoutDrain(0);
