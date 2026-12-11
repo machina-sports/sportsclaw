@@ -141,7 +141,7 @@ import {
 import { isGuideIntent, generateGuideResponse } from "./guide.js";
 import { createImageTriage } from "./media-triage.js";
 import { classifyQueryComplexity } from "./routing/complexity.js";
-import { createTurnTriage, quickLaneThinkingBudget, turnTriageMode, type TurnTriage } from "./turn-triage.js";
+import { createTurnTriage, newQuestionNote, quickLaneThinkingBudget, turnTriageMode, type TurnTriage } from "./turn-triage.js";
 import { recordTokens, tokensUsedToday } from "./token-ledger.js";
 import { createTask, listTasks, completeTask } from "./taskbus.js";
 import { renderChart, type ChartType, type BracketMatch } from "./charts.js";
@@ -6782,6 +6782,12 @@ export class sportsclawEngine {
     if (mainThinkingBudget !== this.config.thinkingBudget) {
       console.error(`[sportsclaw] turn_lane ${JSON.stringify({ lane: "quick", thinkingBudget: mainThinkingBudget })}`);
     }
+    // A turn with history that does not depend on it: keep it from inheriting the earlier topic and language.
+    const freshTurnNote = await newQuestionNote(this.turnTriageMode, triagePending, isFollowUp);
+    if (freshTurnNote) console.error(`[sportsclaw] turn_lane ${JSON.stringify({ lane: "new_question" })}`);
+    const answerSystemPrompt = freshTurnNote
+      ? (options?.systemPrompt ? `${options.systemPrompt}\n\n${freshTurnNote}` : freshTurnNote)
+      : options?.systemPrompt;
     const callLLM = (messagesOverride?: Message[]) =>
       mainCall({ purpose: "chat" }, {
         model: this.mainModel,
@@ -6796,7 +6802,7 @@ export class sportsclawEngine {
           recentContext: recentContextHint,
           agents: activeAgents.length > 0 ? activeAgents : undefined,
           strategyContent,
-          callerSystemPrompt: options?.systemPrompt,
+          callerSystemPrompt: answerSystemPrompt,
           ...(loopTools ? { activeToolNames: loopTools } : {}),
           memoryWritesAfterAnswer: memoryAfterAnswer,
           mediaToolNames: this._runMediaTools
