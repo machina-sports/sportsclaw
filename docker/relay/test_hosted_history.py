@@ -703,3 +703,13 @@ class HostedHistoryRelayTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EngineErrorSummaryTest(unittest.TestCase):
+    def test_summarizes_error_shapes_on_one_short_line(self):
+        summary = relay_server._error_summary
+        self.assertEqual(summary({"message": "Gateway  502\nupstream"}), "Gateway 502 upstream")
+        self.assertEqual(summary({"error": "stream closed"}), "stream closed")
+        self.assertEqual(summary({"code": 1}), '{"code": 1}')
+        self.assertEqual(summary(None), "none")
+        self.assertEqual(len(summary("x" * 500)), 200)

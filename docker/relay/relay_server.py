@@ -838,6 +838,9 @@ async def _query_sync_result(body: dict, user_id: str, timeout: int, on_progress
             log(f"sync: {parse_failures} NDJSON line(s) failed to parse")
 
         if error_text or returncode != 0:
+            # The engine's own error line (short, no prompt or answer text), so
+            # a failed run's cause survives in the relay log.
+            log(f"sync: engine error exit={returncode} error={_error_summary(error_text)}")
             return {
                 "status": False,
                 "error": error_text or "Query engine failed",
@@ -1167,6 +1170,18 @@ RUN_STEPS_CONTRACT = "run-steps-v1"
 _STEP_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 MAX_RUN_STEPS = 50
 MAX_STEP_MS = 24 * 60 * 60 * 1000
+
+
+def _error_summary(error, limit=200):
+    """One short line for an engine error event, whatever its shape."""
+    if error is None:
+        return "none"
+    if isinstance(error, dict):
+        inner = error.get("message") or error.get("error")
+        text = inner if isinstance(inner, str) else json.dumps(error, default=str)
+    else:
+        text = str(error)
+    return " ".join(text.split())[:limit]
 
 
 def _run_step(event: dict) -> dict | None:
