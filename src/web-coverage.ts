@@ -107,3 +107,22 @@ export function webToolOutcome(toolName: string, output: unknown): "evidence" | 
 }
 
 export const CITATION_RULE = "Give each figure you take from the web with its source link in your answer.";
+/** The rule when the host delivers answers without links (SPORTSCLAW_ANSWER_LINKS=none). */
+export const NO_LINK_CITATION_RULE =
+  "Name the source of each figure you take from the web in words (e.g. \"per the league's site\"). " +
+  "Never write a URL, web address or link in your answer.";
+
+/**
+ * Whether answers may carry source links. Hosts that deliver answers to chat
+ * apps can set SPORTSCLAW_ANSWER_LINKS=none: web figures are then credited by
+ * name, with no URL. Default: links on.
+ */
+export function answerLinksAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
+  const value = (env.SPORTSCLAW_ANSWER_LINKS ?? "").trim().toLowerCase();
+  return !(value === "none" || value === "off" || value === "false" || value === "0");
+}
+
+/** The citation rule attached to web results, per SPORTSCLAW_ANSWER_LINKS. */
+export function citationRule(env: NodeJS.ProcessEnv = process.env): string {
+  return answerLinksAllowed(env) ? CITATION_RULE : NO_LINK_CITATION_RULE;
+}

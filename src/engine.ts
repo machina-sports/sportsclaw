@@ -30,11 +30,11 @@ import {
   parseAnswerCheck,
 } from "./answer-check.js";
 import { REMOVED_MARKER, screenItems, screenUntrustedText } from "./untrusted-screen.js";
-import { CITATION_RULE, DATA_TOOLS_FIRST_MESSAGE, decideCoverage, webToolOutcome } from "./web-coverage.js";
+import { answerLinksAllowed, citationRule, DATA_TOOLS_FIRST_MESSAGE, decideCoverage, webToolOutcome } from "./web-coverage.js";
 import { MAX_FETCHES_PER_TURN, WEB_FETCH_DESCRIPTION, WEB_FETCH_TOOL, runWebFetch } from "./web-fetch.js";
 import {
   MAX_SEARCHES_PER_TURN,
-  WEB_SEARCH_DESCRIPTION,
+  webSearchDescription,
   WEB_SEARCH_TOOL,
   runWebSearch,
   webSearchMode,
@@ -4056,7 +4056,7 @@ export class sportsclawEngine {
       // decision says no offered data tool carries what the question needs.
       const webHeld = async (): Promise<boolean> => !dataToolTried && (await this._webCoverage?.()) !== false;
       toolMap[WEB_SEARCH_TOOL] = defineTool({
-        description: WEB_SEARCH_DESCRIPTION,
+        description: webSearchDescription(answerLinksAllowed()),
         inputSchema: jsonSchema({
           type: "object",
           properties: {
@@ -4073,7 +4073,7 @@ export class sportsclawEngine {
           searchesThisTurn += 1;
           const found = await runWebSearch(args.query, { abortSignal });
           if (!found.found) return found;
-          const cited = { ...found, citation_rule: CITATION_RULE };
+          const cited = { ...found, citation_rule: citationRule() };
           // Snippets are untrusted page text: drop any written to the assistant.
           const { drop } = await screenItems(found.results.map((r) => `${r.title} — ${r.snippet}`), { abortSignal });
           if (!drop.length) return cited;
@@ -4101,7 +4101,7 @@ export class sportsclawEngine {
           fetchesThisTurn += 1;
           const page = await runWebFetch(args.url, { offset: args.offset, abortSignal });
           if (!page.ok) return page;
-          const cited = { ...page, citation_rule: CITATION_RULE };
+          const cited = { ...page, citation_rule: citationRule() };
           // Page text is untrusted: lines written to the assistant are replaced with a marker.
           // The title is page text too, so it is screened as the first line.
           const screened = await screenUntrustedText(`${page.title ?? "-"}\n${page.content}`, { abortSignal });

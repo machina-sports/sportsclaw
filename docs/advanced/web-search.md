@@ -61,7 +61,11 @@ any request (data tools first, or the per-turn limits) does not count either way
 | `SPORTSCLAW_SEARXNG_URL` | Base URL of your SearXNG | unset (DuckDuckGo and Wikipedia only) |
 | `SPORTSCLAW_READER_URL` | Base URL of a self-hosted Jina Reader | unset (local extraction) |
 | `SPORTSCLAW_ANSWER_CHECK_PROVIDER` | `jev`, `gemini`, `model` | whichever decision model has a key, else `model` |
+| `SPORTSCLAW_ANSWER_LINKS` | `sources`, `none` | `sources` (web figures cited with their link) |
 
 `escalate` hides the web tools for a first pass. A completeness check then reads the answer, and
 only an answer that falls short gets a second pass with the web tools. It searches less often, at
 the cost of a second pass on those turns. `off` removes both tools.
+
+`SPORTSCLAW_ANSWER_LINKS=none` is for hosts that deliver answers without links: web figures are then
+credited by the source's name, and the model is told never to write a URL.
