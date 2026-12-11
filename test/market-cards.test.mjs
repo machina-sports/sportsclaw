@@ -710,3 +710,152 @@ describe("engine.run with market", () => {
     assert.doesNotMatch(JSON.stringify(chat[0].prompt), /## Market cards/);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Combo cards (combo-card-v1, opt-in on market-turn-v1)
+// ---------------------------------------------------------------------------
+
+const COMBO_TURN = Object.freeze({ ...TURN, combo: "combo-card-v1" });
+const legOf = (over = {}) => ({
+  venue: "polymarket", marketId: "540123", question: "Josh Hart over 7.5 rebounds?", outcome: "Over",
+  price: 0.5, readAt: READ_AT, case: "He has cleared it in most recent starts.", source: "ESPN box scores", ...over,
+});
+const COMBO = Object.freeze({
+  contract: "combo-card-v1",
+  legs: [legOf(), legOf({ marketId: "540124", question: "Knicks to win?", outcome: "Yes", price: 0.6 })],
+  combinedPrice: 0.3,
+  sharedEvent: false,
+});
+
+describe("combo-card-v1 wire", () => {
+  it("accepts the opt-in input and keeps the plain input unchanged", () => {
+    assert.deepEqual(wire.parseMarketTurnInput(clone(COMBO_TURN)), COMBO_TURN);
+    assert.deepEqual(wire.parseMarketTurnInput(clone(TURN)), TURN);
+    assert.equal(wire.parseMarketTurnInput({ ...TURN, combo: "combo-card-v2" }), null);
+    assert.equal(wire.parseMarketTurnInput({ ...TURN, combo: true }), null);
+  });
+
+  it("validates a combo exactly, with the combined price computed from the legs", () => {
+    assert.deepEqual(wire.parseComboCard(clone(COMBO)), COMBO);
+    const bad = {
+      "one leg": { ...COMBO, legs: [legOf()], combinedPrice: 0.5 },
+      "seven legs": { ...COMBO, legs: Array.from({ length: 7 }, (_, i) => legOf({ marketId: String(i) })), combinedPrice: 0.0078 },
+      "same market twice": { ...COMBO, legs: [legOf(), legOf()], combinedPrice: 0.25 },
+      "wrong combined price": { ...COMBO, combinedPrice: 0.31 },
+      "link in a case": { ...COMBO, legs: [legOf({ case: "See https://example.com" }), COMBO.legs[1]] },
+      "domain as a source": { ...COMBO, legs: [legOf({ source: "espn.com" }), COMBO.legs[1]] },
+      "price over 1": { ...COMBO, legs: [legOf({ price: 1.2 }), COMBO.legs[1]], combinedPrice: 0.72 },
+      "extra key": { ...COMBO, note: "x" },
+      "sharedEvent not boolean": { ...COMBO, sharedEvent: "no" },
+    };
+    for (const [label, value] of Object.entries(bad)) assert.equal(wire.parseComboCard(value), null, label);
+  });
+
+  it("binds a combo key to the inputs that asked for one, and only those", () => {
+    const withCombo = { ...RESULT, combo: clone(COMBO) };
+    assert.deepEqual(wire.parseMarketTurnResult(clone(withCombo), COMBO_TURN), withCombo);
+    assert.deepEqual(wire.parseMarketTurnResult({ ...RESULT, combo: null }, COMBO_TURN), { ...RESULT, combo: null });
+    assert.equal(wire.parseMarketTurnResult(clone(RESULT), COMBO_TURN), null, "asked, so the key is required");
+    assert.equal(wire.parseMarketTurnResult(clone(withCombo), TURN), null, "not asked, so the key is refused");
+    assert.equal(wire.parseMarketTurnResult({ ...DENIED, combo: clone(COMBO) }, COMBO_TURN), null, "denied shows no combo");
+  });
+});
+
+describe("combo collector", () => {
+  const explain = (collector, legs) => collector.comboTool.execute({ legs }, { toolCallId: "c", messages: [] }).then(JSON.parse);
+  const pick = (over = {}) => ({ market_id: "540123", outcome: "over", case: "He has cleared it in most recent starts.", source: "ESPN box scores", ...over });
+  const twoMarkets = () => {
+    const collector = wire.createMarketCardCollector();
+    collector.record("polymarket_get_market_details", ok(skillMarket()), READ_MS);
+    collector.record("polymarket_get_market_details", ok(skillMarket({
+      id: "540124", question: "Knicks to win?", slug: "nba-por-nyk-ml",
+      outcomes: [{ name: "Yes", price: 0.6 }, { name: "No", price: 0.4 }],
+    })), READ_MS);
+    return collector;
+  };
+
+  it("copies every price from what was read and computes the combined price", async () => {
+    const collector = twoMarkets();
+    assert.equal(collector.finishCombo(), null);
+    const reply = await explain(collector, [pick(), pick({ market_id: "540124", outcome: "Yes", case: "Home favourite by recent form." })]);
+    assert.equal(reply.shown, true);
+    const combo = collector.finishCombo();
+    assert.deepEqual(combo.legs.map((l) => [l.marketId, l.outcome, l.price]), [["540123", "Over", 0.5], ["540124", "Yes", 0.6]]);
+    assert.equal(combo.combinedPrice, 0.3);
+    assert.equal(combo.sharedEvent, false);
+    assert.deepEqual(wire.parseComboCard(combo), combo);
+  });
+
+  it("shows nothing when any leg is refused, and says why", async () => {
+    const collector = twoMarkets();
+    const reply = await explain(collector, [pick(), pick({ market_id: "nope" }), pick({ market_id: "540124", outcome: "Maybe" }), pick({ case: "x" })]);
+    assert.equal(reply.shown, false);
+    assert.deepEqual(reply.refused.map((r) => r.leg), [2, 3, 4]);
+    assert.match(reply.refused[1].reason, /Yes, No/);
+    assert.equal(collector.finishCombo(), null);
+    assert.equal((await explain(collector, [pick(), pick({ market_id: "540124", outcome: "Yes", source: "www.example.org" })])).shown, false, "no link as a source");
+    assert.equal((await explain(collector, [pick()])).shown, false, "one leg is not a combo");
+  });
+
+  it("flags legs read under the same event, and refuses a closed market", async () => {
+    const collector = wire.createMarketCardCollector();
+    collector.record("polymarket_get_event_details", ok({ id: "9911", slug: "nba-por-nyk-2026-11-21", markets: [
+      skillMarket(), skillMarket({ id: "540124", slug: "x", outcomes: [{ name: "Yes", price: 0.6 }, { name: "No", price: 0.4 }] }),
+      skillMarket({ id: "540125", slug: "y", status: "closed" }),
+    ] }), READ_MS);
+    await explain(collector, [pick(), pick({ market_id: "540124", outcome: "yes" })]);
+    assert.equal(collector.finishCombo().sharedEvent, true);
+    const reply = await explain(collector, [pick(), pick({ market_id: "540125" })]);
+    assert.match(reply.refused[0].reason, /closed/);
+  });
+
+  it("reset forgets the combo; a checkpoint restores it", async () => {
+    const collector = twoMarkets();
+    await explain(collector, [pick(), pick({ market_id: "540124", outcome: "Yes" })]);
+    const restore = collector.checkpoint();
+    collector.reset();
+    assert.equal(collector.finishCombo(), null);
+    restore();
+    assert.equal(collector.finishCombo().combinedPrice, 0.3);
+  });
+
+  it("only a caller that asked gets the combo key", async () => {
+    const collector = twoMarkets();
+    await explain(collector, [pick(), pick({ market_id: "540124", outcome: "Yes" })]);
+    assert.equal(Object.hasOwn(wire.marketTurnResult(TURN, collector, false), "combo"), false);
+    assert.equal(wire.marketTurnResult(COMBO_TURN, collector, false).combo.combinedPrice, 0.3);
+    assert.equal(wire.marketTurnResult(COMBO_TURN, collector, true).combo, null, "denied");
+    assert.equal(wire.marketTurnResult(COMBO_TURN, collector, false, true).combo, null, "combo tool denied");
+  });
+});
+
+describe("engine.run with a combo", () => {
+  it("offers explain_combo only when asked, and returns the combo bound to the nonce", async () => {
+    const { model, chat } = scripted([
+      [toolCall("polymarket_get_market_details", { market_id: "540123" })],
+      [toolCall("explain_combo", { legs: [
+        { market_id: "540123", outcome: "Over", case: "Cleared it in most recent starts.", source: "ESPN box scores" },
+        { market_id: "540123", outcome: "Under", case: "Same market twice is refused.", source: "ESPN" },
+      ] })],
+      [say(FINAL)],
+    ]);
+    const { results } = await runMarket(newEngine(model), { market: clone(COMBO_TURN) });
+    assert.ok(offeredNames(chat[0]).includes("explain_combo"));
+    assert.match(JSON.stringify(chat[0].prompt), /## Combo cards/);
+    assert.equal(results.length, 1);
+    assert.equal(results[0].combo, null, "a refused combo is not shown");
+    assert.deepEqual(wire.parseMarketTurnResult(results[0], COMBO_TURN), results[0]);
+  });
+
+  it("is not offered to a plain market run, nor through an allowlist that omits it", async () => {
+    const plain = scripted([[say(FINAL)]]);
+    const { results } = await runMarket(newEngine(plain.model));
+    assert.equal(offeredNames(plain.chat[0]).includes("explain_combo"), false);
+    assert.doesNotMatch(JSON.stringify(plain.chat[0].prompt), /## Combo cards/);
+    assert.equal(Object.hasOwn(results[0], "combo"), false);
+    const listed = scripted([[say(FINAL)]]);
+    const denied = await runMarket(newEngine(listed.model, { toolAllowlist: ["polymarket_get_market_details", "cite_markets"] }), { market: clone(COMBO_TURN) });
+    assert.equal(offeredNames(listed.chat[0]).includes("explain_combo"), false);
+    assert.equal(denied.results[0].combo, null);
+  });
+});

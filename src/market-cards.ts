@@ -44,6 +44,24 @@ export const MARKET_VENUES = ["polymarket", "kalshi"] as const;
 export const MARKET_STATUSES = ["active", "closed", "inactive"] as const;
 export const MARKET_REASON_CODES = ["denied", "none_found"] as const;
 
+/**
+ * Combo cards (`combo-card-v1`): an explainer for a multi-leg position built
+ * only from markets this run read. The model picks each leg (market id and
+ * outcome) and writes a one-line case with the name of its source; every
+ * price, question and read time is copied by code, and the combined price is
+ * computed by code. A combo is explained, never placed.
+ *
+ * Opt-in on top of market-turn-v1: a caller adds `combo: "combo-card-v1"` to
+ * its MarketTurnInput, and only then does the result carry a `combo` key.
+ * A caller that does not ask sees the market-turn-v1 wire exactly as before.
+ */
+export const COMBO_CARD_CONTRACT = "combo-card-v1";
+export const COMBO_OUTPUT_TOOL_NAME = "explain_combo";
+export const MIN_COMBO_LEGS = 2;
+export const MAX_COMBO_LEGS = 6;
+export const MAX_COMBO_CASE_CHARS = 200;
+export const MAX_COMBO_SOURCE_CHARS = 60;
+
 /** Distinct markets remembered per run; later reads of a known market still replace it. */
 const MAX_REMEMBERED_MARKETS = 400;
 const MAX_WALK_NODES = 20_000;
@@ -81,6 +99,34 @@ export interface MarketTurnInput {
   contract: typeof MARKET_TURN_CONTRACT;
   /** Opaque caller nonce; echoed by the one result that answers this run. */
   nonce: string;
+  /** Opt-in: also offer the combo explainer, and answer with a `combo` key. */
+  combo?: typeof COMBO_CARD_CONTRACT;
+}
+
+export interface ComboLeg {
+  venue: MarketVenue;
+  marketId: string;
+  /** The market's question, copied from the tool result. */
+  question: string;
+  /** One of the market's outcome names, as the tool result spelled it. */
+  outcome: string;
+  /** That outcome's venue price (0..1), copied from the tool result. */
+  price: number;
+  /** When the engine received the tool result the price was copied from. */
+  readAt: string;
+  /** Model-written one-line case for this leg. No links. */
+  case: string;
+  /** Model-written name of the source the case rests on (a provider or outlet name, never a link). */
+  source: string;
+}
+
+export interface ComboCard {
+  contract: typeof COMBO_CARD_CONTRACT;
+  legs: ComboLeg[];
+  /** Product of the leg prices, rounded to 4 decimals: the combined price only if the legs were independent. */
+  combinedPrice: number;
+  /** Two or more legs were read under the same event, so they are likely correlated. Computed by code. */
+  sharedEvent: boolean;
 }
 
 export interface MarketTurnResult {
@@ -100,6 +146,8 @@ export interface MarketTurnResult {
    * none, and always null with `denied`.
    */
   checkedAt: string | null;
+  /** Present only when the input asked for combos: the explained combo, or null when none was given. */
+  combo?: ComboCard | null;
 }
 
 const TURN_KEYS = ["contract", "nonce"] as const;
@@ -108,6 +156,12 @@ const CARD_KEYS = [
   "contract", "venue", "id", "question", "slug", "eventSlug", "status", "outcomes", "volume", "liquidity", "gameStartTime", "readAt",
 ] as const;
 const OUTCOME_KEYS = ["name", "price"] as const;
+const COMBO_TURN_KEYS = ["contract", "nonce", "combo"] as const;
+const COMBO_RESULT_KEYS = [...RESULT_KEYS, "combo"] as const;
+const COMBO_KEYS = ["contract", "legs", "combinedPrice", "sharedEvent"] as const;
+const LEG_KEYS = ["venue", "marketId", "question", "outcome", "price", "readAt", "case", "source"] as const;
+/** Model-written combo text never carries a link (or something a client would turn into one). */
+const LINKISH = /https?:|www\.|[a-z0-9-]\.(?:com|net|org|io|us|co|app|gg|bet)\b/i;
 
 const NONCE = /^[A-Za-z0-9_-]{16,64}$/;
 /** Polymarket ids are digits; Kalshi tickers are upper-case words joined by `-`, some with a `.` ("KXHIGHNY-24DEC09-B45.5"). */
@@ -169,10 +223,49 @@ export function parseMarketCard(value: unknown): MarketCard | null {
 }
 
 export function parseMarketTurnInput(value: unknown): MarketTurnInput | null {
-  const raw = exactKeys(value, TURN_KEYS);
+  const raw = exactKeys(value, TURN_KEYS) ?? exactKeys(value, COMBO_TURN_KEYS);
   if (!raw || raw.contract !== MARKET_TURN_CONTRACT) return null;
   if (typeof raw.nonce !== "string" || !NONCE.test(raw.nonce)) return null;
+  if (Object.hasOwn(raw, "combo")) {
+    if (raw.combo !== COMBO_CARD_CONTRACT) return null;
+    return { contract: MARKET_TURN_CONTRACT, nonce: raw.nonce, combo: COMBO_CARD_CONTRACT };
+  }
   return { contract: MARKET_TURN_CONTRACT, nonce: raw.nonce };
+}
+
+const comboText = (v: unknown, max: number): v is string => cleanText(v, max) && !LINKISH.test(v);
+
+/** The combined price of these leg prices, rounded to 4 decimals. */
+export function comboPrice(prices: number[]): number {
+  return Math.round(prices.reduce((product, price) => product * price, 1) * 10_000) / 10_000;
+}
+
+/**
+ * Exact combo-card-v1 validation: 2..6 legs on distinct markets, prices in
+ * 0..1, no link in the model-written text, and a combined price equal to the
+ * product of the leg prices. Returns a fresh copy, or null. Never throws.
+ */
+export function parseComboCard(value: unknown): ComboCard | null {
+  const raw = exactKeys(value, COMBO_KEYS);
+  if (!raw || raw.contract !== COMBO_CARD_CONTRACT || typeof raw.sharedEvent !== "boolean") return null;
+  if (!Array.isArray(raw.legs) || raw.legs.length < MIN_COMBO_LEGS || raw.legs.length > MAX_COMBO_LEGS) return null;
+  const legs: ComboLeg[] = [];
+  for (const item of Array.from(raw.legs)) {
+    const leg = exactKeys(item, LEG_KEYS);
+    if (!leg || !(MARKET_VENUES as readonly unknown[]).includes(leg.venue)) return null;
+    if (typeof leg.marketId !== "string" || !MARKET_ID.test(leg.marketId)) return null;
+    if (legs.some((l) => l.venue === leg.venue && l.marketId === leg.marketId)) return null;
+    if (!cleanText(leg.question, MAX_MARKET_QUESTION_CHARS) || !cleanText(leg.outcome, MAX_MARKET_OUTCOME_CHARS)) return null;
+    if (typeof leg.price !== "number" || !Number.isFinite(leg.price) || leg.price < 0 || leg.price > 1) return null;
+    if (typeof leg.readAt !== "string" || !READ_AT.test(leg.readAt)) return null;
+    if (!comboText(leg.case, MAX_COMBO_CASE_CHARS) || !comboText(leg.source, MAX_COMBO_SOURCE_CHARS)) return null;
+    legs.push({
+      venue: leg.venue as MarketVenue, marketId: leg.marketId, question: leg.question, outcome: leg.outcome,
+      price: leg.price, readAt: leg.readAt, case: leg.case, source: leg.source,
+    });
+  }
+  if (typeof raw.combinedPrice !== "number" || raw.combinedPrice !== comboPrice(legs.map((l) => l.price))) return null;
+  return { contract: COMBO_CARD_CONTRACT, legs, combinedPrice: raw.combinedPrice, sharedEvent: raw.sharedEvent };
 }
 
 /**
@@ -183,8 +276,13 @@ export function parseMarketTurnInput(value: unknown): MarketTurnInput | null {
  */
 export function parseMarketTurnResult(value: unknown, input: MarketTurnInput): MarketTurnResult | null {
   const turn = parseMarketTurnInput(input);
-  const raw = exactKeys(value, RESULT_KEYS);
+  const raw = exactKeys(value, turn?.combo ? COMBO_RESULT_KEYS : RESULT_KEYS);
   if (!turn || !raw || raw.contract !== MARKET_TURN_CONTRACT || raw.nonce !== turn.nonce) return null;
+  let combo: ComboCard | null = null;
+  if (turn.combo && raw.combo !== null) {
+    combo = parseComboCard(raw.combo);
+    if (!combo || raw.reasonCode === "denied") return null;
+  }
   if (raw.reasonCode !== null && !(MARKET_REASON_CODES as readonly unknown[]).includes(raw.reasonCode)) return null;
   if (raw.checkedAt !== null && (typeof raw.checkedAt !== "string" || !READ_AT.test(raw.checkedAt))) return null;
   if (!Array.isArray(raw.markets) || raw.markets.length > MAX_MARKET_CARDS) return null;
@@ -203,6 +301,7 @@ export function parseMarketTurnResult(value: unknown, input: MarketTurnInput): M
     markets,
     reasonCode: raw.reasonCode as MarketReasonCode | null,
     checkedAt: raw.checkedAt as string | null,
+    ...(turn.combo ? { combo } : {}),
   };
 }
 
@@ -458,7 +557,7 @@ export interface MarketCardCollector {
   /** Feed one successful tool result of this run, with the time it was really received. */
   record(toolName: string, content: string, receivedAtMs: number): void;
   /**
-   * Forget the model's selection (a retried model call starts clean). What was
+   * Forget the model's selection and combo (a retried model call starts clean). What was
    * read stays, because it was really read: the markets, the latest check time
    * and what the results said about whether a market exists.
    */
@@ -467,6 +566,10 @@ export interface MarketCardCollector {
   checkpoint(): () => void;
   /** The cited cards, in the order cited, each as last read in this run. */
   finish(): MarketCard[];
+  /** The `explain_combo` tool to offer for one run that asked for combos. */
+  readonly comboTool: Tool;
+  /** The explained combo, each leg priced as last read in this run, or null. */
+  finishCombo(): ComboCard | null;
   /**
    * `checkedAt`: receipt time of the latest successful `polymarket_*` result
    * recorded, or null. `noneFound`: an empty listing was recorded, and no
@@ -508,9 +611,53 @@ export function marketPromptSection(): string {
   ].join("\n");
 }
 
+const COMBO_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["legs"],
+  properties: {
+    legs: {
+      type: "array",
+      minItems: MIN_COMBO_LEGS,
+      maxItems: MAX_COMBO_LEGS,
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["market_id", "outcome", "case", "source"],
+        properties: {
+          market_id: { type: "string", minLength: 1, maxLength: 64, description: "Id of a Polymarket market or ticker of a Kalshi market you fetched in this turn." },
+          outcome: { type: "string", minLength: 1, maxLength: MAX_MARKET_OUTCOME_CHARS, description: "The outcome of that market this leg needs, spelled as the tool result spelled it." },
+          case: { type: "string", minLength: 1, maxLength: MAX_COMBO_CASE_CHARS, description: "One plain sentence on why this leg could land or miss, from data you read. No links." },
+          source: { type: "string", minLength: 1, maxLength: MAX_COMBO_SOURCE_CHARS, description: "Name of the source the case rests on, e.g. a stats provider or outlet. A name, never a link." },
+        },
+      },
+    },
+  },
+} as const;
+
+export const COMBO_TOOL_DESCRIPTION =
+  `Explain a combo (multi-leg position, ${MIN_COMBO_LEGS} to ${MAX_COMBO_LEGS} legs) as a card beside your answer. Each leg names a market you fetched in this turn, the outcome it needs, a one-sentence case and the name of its source. ` +
+  "Prices, questions, read times and the combined price are filled in by the app from the tool results, not by you. " +
+  "Every leg must be valid or nothing is shown; the result lists what was refused. Calling it again replaces the earlier combo.";
+
+/** Appended to the system prompt of a run that asked for combos, after the market-card section. */
+export function comboPromptSection(): string {
+  return [
+    "",
+    "",
+    "## Combo cards",
+    `When the user asks about a combo, parlay or other multi-leg position and you fetched a market for every leg in this turn, call \`${COMBO_OUTPUT_TOOL_NAME}\` once before you write the answer.`,
+    "Explain the combo; never place it, never call it a lock, and never frame a payout as advice. The combined price assumes the legs are independent: say so, and say when legs from the same game are likely linked.",
+    "Each case is one sentence from data you read, with its source named in `source`. Never put a link in a case or a source.",
+    "Do not mention the tool or the card in your answer.",
+  ].join("\n");
+}
+
 export function createMarketCardCollector(): MarketCardCollector {
   const read = new Map<string, MarketCard>();
   let selected: string[] = [];
+  type ComboPick = { marketId: string; outcome: string; case: string; source: string };
+  let combo: ComboPick[] | null = null;
   let checkedAtMs: number | null = null;
   let sawEmptyListing = false;
   let sawMarket = false;
@@ -539,8 +686,65 @@ export function createMarketCardCollector(): MarketCardCollector {
     },
   }) as Tool;
 
+  const comboTool = defineTool({
+    description: COMBO_TOOL_DESCRIPTION,
+    inputSchema: jsonSchema(COMBO_SCHEMA),
+    execute: async (args: unknown) => {
+      const legs = isPlain(args) && Array.isArray(args.legs) ? args.legs : [];
+      const picks: ComboPick[] = [];
+      const refused: { leg: number; reason: string }[] = [];
+      const refuse = (leg: number, reason: string): void => {
+        refused.push({ leg, reason });
+      };
+      legs.slice(0, MAX_COMBO_LEGS + 1).forEach((item, index): void => {
+        const leg: Record<string, unknown> = isPlain(item) ? item : {};
+        const id = typeof leg.market_id === "string" ? leg.market_id : "";
+        const card = read.get(id);
+        if (!card) return refuse(index + 1, "market not fetched this turn");
+        if (card.status !== "active") return refuse(index + 1, `market is ${card.status}`);
+        if (picks.some((p) => p.marketId === id)) return refuse(index + 1, "market already used by another leg");
+        const wanted = typeof leg.outcome === "string" ? leg.outcome.trim().toLowerCase() : "";
+        const outcome = card.outcomes.find((o) => o.name.trim().toLowerCase() === wanted);
+        if (!outcome) return refuse(index + 1, `outcome must be one of: ${card.outcomes.map((o) => o.name).join(", ")}`);
+        if (!comboText(leg.case, MAX_COMBO_CASE_CHARS)) return refuse(index + 1, "case must be one short line with no link");
+        if (!comboText(leg.source, MAX_COMBO_SOURCE_CHARS)) return refuse(index + 1, "source must be a short name with no link");
+        picks.push({ marketId: id, outcome: outcome.name, case: leg.case as string, source: leg.source as string });
+      });
+      if (legs.length < MIN_COMBO_LEGS || legs.length > MAX_COMBO_LEGS) refused.push({ leg: 0, reason: `a combo needs ${MIN_COMBO_LEGS} to ${MAX_COMBO_LEGS} legs` });
+      combo = refused.length === 0 ? picks : null;
+      return JSON.stringify({
+        shown: combo !== null,
+        refused,
+        note: combo !== null
+          ? "The app draws the combo card from the tool results and computes the combined price. Do not mention the card in your answer."
+          : "No combo is shown. Fix the refused legs and call again, or answer without a combo card.",
+      });
+    },
+  }) as Tool;
+
+  const finishCombo = (): ComboCard | null => {
+    if (combo === null) return null;
+    const legs: ComboLeg[] = [];
+    for (const pick of combo) {
+      const card = read.get(pick.marketId);
+      const outcome = card?.outcomes.find((o) => o.name === pick.outcome);
+      if (!card || !outcome || card.status !== "active") return null;
+      legs.push({
+        venue: card.venue, marketId: card.id, question: card.question, outcome: outcome.name,
+        price: outcome.price, readAt: card.readAt, case: pick.case, source: pick.source,
+      });
+    }
+    const events = combo.map((p) => read.get(p.marketId)?.eventSlug).filter((e): e is string => typeof e === "string");
+    return parseComboCard({
+      contract: COMBO_CARD_CONTRACT, legs, combinedPrice: comboPrice(legs.map((l) => l.price)),
+      sharedEvent: new Set(events).size < events.length,
+    });
+  };
+
   return {
     tool,
+    comboTool,
+    finishCombo,
     record: (toolName, content, receivedAtMs) => {
       if (toolName.startsWith("kalshi_")) {
         for (const card of readKalshiResult(content, receivedAtMs)) remember(card);
@@ -557,11 +761,14 @@ export function createMarketCardCollector(): MarketCardCollector {
     },
     reset: () => {
       selected = [];
+      combo = null;
     },
     checkpoint: () => {
       const saved = [...selected];
+      const savedCombo = combo === null ? null : combo.map((p) => ({ ...p }));
       return () => {
         selected = [...saved];
+        combo = savedCombo === null ? null : savedCombo.map((p) => ({ ...p }));
       };
     },
     finish: () => selected.flatMap((id) => {
@@ -580,15 +787,18 @@ export function createMarketCardCollector(): MarketCardCollector {
  * `none_found` needs no cards and a check time; cards always carry a check
  * time no earlier than their own reads.
  */
-export function marketTurnResult(input: MarketTurnInput, collector: MarketCardCollector, denied: boolean): MarketTurnResult {
+export function marketTurnResult(input: MarketTurnInput, collector: MarketCardCollector, denied: boolean, comboDenied = false): MarketTurnResult {
   const base = { contract: MARKET_TURN_CONTRACT, nonce: input.nonce } as const;
-  if (denied) return { ...base, markets: [], reasonCode: "denied", checkedAt: null };
+  // Present only for a caller that asked: everyone else keeps the exact market-turn-v1 shape.
+  const withCombo = (result: MarketTurnResult): MarketTurnResult =>
+    input.combo ? { ...result, combo: denied || comboDenied ? null : collector.finishCombo() } : result;
+  if (denied) return withCombo({ ...base, markets: [], reasonCode: "denied", checkedAt: null });
   const markets = collector.finish();
   const { checkedAt, noneFound } = collector.checked();
   if (markets.length > 0) {
     // Same fixed-width UTC format, so string order is time order.
     const latestRead = markets.reduce((latest, card) => (card.readAt > latest ? card.readAt : latest), markets[0].readAt);
-    return { ...base, markets, reasonCode: null, checkedAt: checkedAt !== null && checkedAt >= latestRead ? checkedAt : latestRead };
+    return withCombo({ ...base, markets, reasonCode: null, checkedAt: checkedAt !== null && checkedAt >= latestRead ? checkedAt : latestRead });
   }
-  return { ...base, markets: [], reasonCode: noneFound && checkedAt !== null ? "none_found" : null, checkedAt };
+  return withCombo({ ...base, markets: [], reasonCode: noneFound && checkedAt !== null ? "none_found" : null, checkedAt });
 }
