@@ -264,11 +264,8 @@ export class PodMemoryStorage implements MemoryStorage {
   // races and each branch creates its own duplicate memory doc.
   private cache = new Map<string, Promise<MemoryEntry>>();
 
-  // Per-userId serialization chain for read-modify-write operations (append).
-  // Without this, two concurrent append() calls on the same userId both read
-  // the pre-mutation doc and the second flush overwrites the first — losing
-  // an entry. Chaining serializes the RMW segment so both writes land.
-  private appendChain = new Map<string, Promise<void>>();
+  // Serialize read/modify/write operations within this storage instance.
+  private mutationChain = new Map<string, Promise<void>>();
 
   constructor(private mcpManager: McpManager, private serverName: string) {}
 
@@ -291,7 +288,12 @@ export class PodMemoryStorage implements MemoryStorage {
     const key = this.namespaceKey(userId, agentId);
     const cached = this.cache.get(key);
     if (cached) return cached;
-    const promise = this.loadFromPod(userId, agentId);
+    const promise = this.loadFromPod(userId, agentId).catch((error: unknown) => {
+      // A failed lookup is not a confirmed empty document. Allow the next
+      // attempt to read again instead of creating a duplicate or staying stuck.
+      if (this.cache.get(key) === promise) this.cache.delete(key);
+      throw error;
+    });
     this.cache.set(key, promise);
     return promise;
   }
@@ -309,12 +311,13 @@ export class PodMemoryStorage implements MemoryStorage {
       fields: ["_id", "value", "content", "updated"],
       sorters: [["updated", -1]],
       page_size: 10,
-    });
+    }, true);
 
     // Machina Core API returns search results double-nested:
     // { status, message, data: { data: [...], status, total_documents } }
     // — so the array lives at result.data.data, not result.data.
-    const hits = (result?.data?.data ?? []) as Array<Record<string, unknown>>;
+    const hits = result?.data?.data as Array<Record<string, unknown>>;
+    if (!Array.isArray(hits)) throw new Error("Pod memory search was not acknowledged.");
     if (hits.length > 0) {
       const pickContent = (h: Record<string, unknown>): boolean => {
         const v = (h?.value ?? h?.content ?? {}) as Record<string, unknown>;
@@ -402,9 +405,10 @@ export class PodMemoryStorage implements MemoryStorage {
       name: `memory-${userId}`,
       content: { value: doc },
       metadata: { type: "user-memory", user_id: userId },
-    });
-    // create_document also double-nests: { data: { data: { _id, ... } } }
-    const docId = createResult?.data?.data?._id ?? null;
+    }, true);
+    // Do not delete old documents before the replacement is acknowledged.
+    const docId = createResult?.data?.data?._id;
+    if (typeof docId !== "string" || !docId) throw new Error("Pod memory create was not acknowledged.");
 
     // Fire-and-forget: delete old individual docs
     for (const id of oldDocIds) {
@@ -431,53 +435,70 @@ export class PodMemoryStorage implements MemoryStorage {
     }
   }
 
+  private async mutate(userId: string, agentId: string | undefined, operation: () => Promise<void>): Promise<void> {
+    // Serialize all writes to the same consolidated document on this instance;
+    // fan-profile and other tools can run together after one answer.
+    const key = this.namespaceKey(userId, agentId);
+    const previous = this.mutationChain.get(key) ?? Promise.resolve();
+    const next = previous.catch(() => {}).then(operation);
+    this.mutationChain.set(key, next);
+    try {
+      await next;
+    } finally {
+      if (this.mutationChain.get(key) === next) this.mutationChain.delete(key);
+    }
+  }
+
+  private async writeField(userId: string, file: string, content: string, agentId?: string): Promise<void> {
+    const entry = await this.loadCached(userId, agentId);
+    const { field, date } = fileToField(file);
+    const originalDoc = { ...entry.doc };
+    const originallyDirty = entry.dirty;
+    if (field === "today" && date) {
+      // Daily log rotation: if writing for a new day, move old today to consolidated.
+      if (entry.doc.today_date && entry.doc.today_date !== date && entry.doc.today) {
+        const existing = entry.doc.consolidated ?? "";
+        entry.doc.consolidated = existing
+          ? `${existing}\n\n## ${entry.doc.today_date}\n${entry.doc.today}`
+          : `## ${entry.doc.today_date}\n${entry.doc.today}`;
+      }
+      entry.doc.today = content;
+      entry.doc.today_date = date;
+    } else {
+      entry.doc[field] = content;
+    }
+    entry.dirty = true;
+    try {
+      await this.flush(userId, agentId);
+    } catch (error) {
+      // Do not present a failed value from this instance's cache, and force a
+      // new lookup after an ambiguous create before attempting another create.
+      entry.doc = originalDoc;
+      entry.dirty = originallyDirty;
+      this.cache.delete(this.namespaceKey(userId, agentId));
+      throw error;
+    }
+  }
+
   async write(userId: string, file: string, content: string, agentId?: string): Promise<void> {
     try {
-      const entry = await this.loadCached(userId, agentId);
-      const { field, date } = fileToField(file);
-
-      if (field === "today" && date) {
-        // Daily log rotation: if writing for a new day, move old today to consolidated
-        if (entry.doc.today_date && entry.doc.today_date !== date && entry.doc.today) {
-          const existing = entry.doc.consolidated ?? "";
-          entry.doc.consolidated = existing
-            ? `${existing}\n\n## ${entry.doc.today_date}\n${entry.doc.today}`
-            : `## ${entry.doc.today_date}\n${entry.doc.today}`;
-        }
-        entry.doc.today = content;
-        entry.doc.today_date = date;
-      } else {
-        entry.doc[field] = content;
-      }
-
-      entry.dirty = true;
-      await this.flush(userId, agentId);
+      await this.mutate(userId, agentId, () => this.writeField(userId, file, content, agentId));
     } catch {
-      // Non-fatal
+      if (file === FAN_PROFILE_FILE) throw new Error("Pod fan profile write was not acknowledged.");
+      // Other memory writes remain best-effort.
     }
   }
 
   async append(userId: string, file: string, content: string, agentId?: string): Promise<void> {
-    // Serialize concurrent appends per userId. read+write share a cached doc
-    // that mutates synchronously, but the read→mutate→flush sequence isn't
-    // atomic, so two concurrent appends would both read pre-mutation state
-    // and the second write would overwrite the first. Queue them instead.
-    const key = this.namespaceKey(userId, agentId);
-    const previous = this.appendChain.get(key) ?? Promise.resolve();
-    const next = previous
-      .catch(() => {}) // existing append swallowed errors; preserve that
-      .then(async () => {
-        const existing = await this.read(userId, file, agentId);
-        await this.write(userId, file, existing ? `${existing}\n${content}` : content, agentId);
-      });
-    this.appendChain.set(key, next);
     try {
-      await next;
-    } finally {
-      // Drop the entry once we're the tail of the chain so the map doesn't grow.
-      if (this.appendChain.get(key) === next) {
-        this.appendChain.delete(key);
-      }
+      await this.mutate(userId, agentId, async () => {
+        // Don't append to a default empty value if the document lookup failed.
+        await this.loadCached(userId, agentId);
+        const existing = await this.read(userId, file, agentId);
+        await this.writeField(userId, file, existing ? `${existing}\n${content}` : content, agentId);
+      });
+    } catch {
+      // Best-effort, as before.
     }
   }
 
@@ -495,18 +516,27 @@ export class PodMemoryStorage implements MemoryStorage {
 
   async remove(userId: string, file: string, agentId?: string): Promise<void> {
     try {
-      const entry = await this.loadCached(userId, agentId);
-      const { field } = fileToField(file);
-
-      if (field === "today") {
-        entry.doc.today = "";
-        entry.doc.today_date = "";
-      } else {
-        entry.doc[field] = "";
-      }
-
-      entry.dirty = true;
-      await this.flush(userId, agentId);
+      await this.mutate(userId, agentId, async () => {
+        const entry = await this.loadCached(userId, agentId);
+        const { field } = fileToField(file);
+        const originalDoc = { ...entry.doc };
+        const originallyDirty = entry.dirty;
+        if (field === "today") {
+          entry.doc.today = "";
+          entry.doc.today_date = "";
+        } else {
+          entry.doc[field] = "";
+        }
+        entry.dirty = true;
+        try {
+          await this.flush(userId, agentId);
+        } catch (error) {
+          entry.doc = originalDoc;
+          entry.dirty = originallyDirty;
+          this.cache.delete(this.namespaceKey(userId, agentId));
+          throw error;
+        }
+      });
     } catch {
       // Non-fatal
     }
@@ -519,28 +549,32 @@ export class PodMemoryStorage implements MemoryStorage {
     const entry = await cachedPromise;
     if (!entry?.dirty) return;
 
-    try {
-      if (entry.docId) {
-        await this.callPod("update_document", {
-          item_id: entry.docId,
-          content: { value: entry.doc },
-        });
-      } else {
-        const result = await this.callPod("create_document", {
-          name: this.documentName(userId, agentId),
-          content: { value: entry.doc },
-          metadata: {
-            type: "user-memory",
-            user_id: userId,
-            ...(agentId ? { agent_id: agentId } : {}),
-          },
-        });
-        entry.docId = result?.data?.data?._id ?? null;
+    if (entry.docId) {
+      const result = await this.callPod("update_document", {
+        item_id: entry.docId,
+        content: { value: entry.doc },
+      }, true);
+      const ackId = result?.data?.data?._id;
+      const positive = [true, "ok", "success"].includes(result?.status) ||
+        [true, "ok", "success"].includes(result?.data?.status);
+      if (ackId !== undefined ? ackId !== entry.docId : !positive) {
+        throw new Error("Pod memory update was not acknowledged.");
       }
-      entry.dirty = false;
-    } catch {
-      // Non-fatal
+    } else {
+      const result = await this.callPod("create_document", {
+        name: this.documentName(userId, agentId),
+        content: { value: entry.doc },
+        metadata: {
+          type: "user-memory",
+          user_id: userId,
+          ...(agentId ? { agent_id: agentId } : {}),
+        },
+      }, true);
+      const docId = result?.data?.data?._id;
+      if (typeof docId !== "string" || !docId) throw new Error("Pod memory create was not acknowledged.");
+      entry.docId = docId;
     }
+    entry.dirty = false;
   }
 
   /** Clear per-turn cache (call between turns if engine instance is reused). */
@@ -549,12 +583,20 @@ export class PodMemoryStorage implements MemoryStorage {
   }
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private async callPod(toolName: string, args: Record<string, unknown>): Promise<any> {
-    const result = await this.mcpManager.callToolDirect(this.serverName, toolName, args);
-    if (result.isError) return {};
+  private async callPod(toolName: string, args: Record<string, unknown>, requireAck = false): Promise<any> {
     try {
-      return JSON.parse(result.content || "{}");
+      const result = await this.mcpManager.callToolDirect(this.serverName, toolName, args);
+      if (result.isError) throw new Error();
+      const data = JSON.parse(result.content || "{}");
+      const failed = (value: any) => value && (
+        value.error || (typeof value.status === "string" && /^(?:error|fail(?:ed|ure)?)$/i.test(value.status)) ||
+        value.status === false || value.success === false
+      );
+      if (!data || typeof data !== "object" || Array.isArray(data) ||
+          failed(data) || failed(data.data) || failed(data.data?.data)) throw new Error();
+      return data;
     } catch {
+      if (requireAck) throw new Error("Pod memory operation was not acknowledged.");
       return {};
     }
   }
