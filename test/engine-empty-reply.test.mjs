@@ -98,6 +98,41 @@ describe("empty final reply", () => {
   });
 });
 
+describe("tool budget", () => {
+  it("a model that keeps calling tools is stopped at the budget and answers", async () => {
+    process.env.SPORTSCLAW_TOOL_BUDGET = "5";
+    let seq = 0;
+    let executed = 0;
+    const { engine, model } = makeEngine();
+    engine.mainModel = new MockLanguageModelV3({
+      doGenerate: async (call) => {
+        if (isVerdictCall(call)) return generated([{ type: "text", text: JSON.stringify({ isValid: true, discrepancies: [] }) }]);
+        if (call.toolChoice?.type === "none" || (call.tools ?? []).length === 0) return generated([{ type: "text", text: ANSWER.join("") }]);
+        // Two calls a step, forever.
+        return generated([
+          { type: "tool-call", toolCallId: `call_${++seq}`, toolName: "nba_get_scoreboard", input: "{}" },
+          { type: "tool-call", toolCallId: `call_${++seq}`, toolName: "nba_get_scoreboard", input: "{}" },
+        ]);
+      },
+    });
+    engine.buildTools = () => ({
+      nba_get_scoreboard: tool({
+        description: "NBA scores",
+        inputSchema: jsonSchema({ type: "object", properties: {} }),
+        execute: async () => (executed++, SCORES),
+      }),
+    });
+    try {
+      const text = await engine.run("Who won Heat at Lakers?", caller);
+      assert.equal(text, "Lakers beat the Heat 138-117.");
+      assert.equal(executed, 6, "3 steps of 2 calls, then tools off");
+    } finally {
+      delete process.env.SPORTSCLAW_TOOL_BUDGET;
+    }
+    void model;
+  });
+});
+
 describe("withoutUnansweredToolCalls", () => {
   it("drops a call with no result, keeps answered, approval-pending and provider-executed calls", async () => {
     const { withoutUnansweredToolCalls } = await import("../dist/engine.js");

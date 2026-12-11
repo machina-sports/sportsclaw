@@ -72,6 +72,29 @@ test("wrapUpStep: from the nudge step on, asks to batch the remaining calls; too
   assert.equal(wrapUpStep(12, 25, "S", 0), undefined, "0 turns the nudge off");
 });
 
+test("wrapUpStep: the tool budget warns near its end and turns tools off at it", () => {
+  assert.equal(wrapUpStep(2, 25, "S", 0, { used: 4, max: 10 }), undefined);
+  const near = wrapUpStep(3, 25, "S", 0, { used: 7, max: 10 });
+  assert.match(near.system, /^S\n\n## Tool budget\n\nYou can make at most 3 more tool calls/);
+  assert.equal(near.toolChoice, undefined);
+  const spent = wrapUpStep(4, 25, "S", 0, { used: 12, max: 10 });
+  assert.equal(spent.toolChoice, "none");
+  assert.match(spent.system, /12 tool calls .* Tools are off: answer now/);
+  assert.equal(wrapUpStep(4, 25, "S", 0, { used: 40, max: 0 }), undefined, "0 turns the budget off");
+  assert.match(wrapUpStep(24, 25, "S", 0, { used: 1, max: 10 }).system, /## Turn limit/, "the last step is still the turn limit");
+});
+
+test("toolBudget: 16 for a first question, 10 for a follow-up, env overrides, 0 is off", async () => {
+  const { toolBudget, toolCallsSoFar } = await import("../dist/engine.js");
+  assert.equal(toolBudget(false, {}), 16);
+  assert.equal(toolBudget(true, {}), 10);
+  assert.equal(toolBudget(false, { SPORTSCLAW_TOOL_BUDGET: "12" }), 12);
+  assert.equal(toolBudget(true, { SPORTSCLAW_FOLLOWUP_TOOL_BUDGET: "0" }), 0);
+  assert.equal(toolBudget(true, { SPORTSCLAW_FOLLOWUP_TOOL_BUDGET: "x" }), 10);
+  assert.equal(toolCallsSoFar([{ toolCalls: [1, 2] }, { toolCalls: [] }, {}, { toolCalls: [3] }]), 3);
+  assert.equal(toolCallsSoFar(undefined), 0);
+});
+
 test("stepNudgeAt reads SPORTSCLAW_STEP_NUDGE_AT, default 8", async () => {
   const { stepNudgeAt } = await import("../dist/engine.js");
   assert.equal(stepNudgeAt({}), 8);
@@ -82,7 +105,7 @@ test("stepNudgeAt reads SPORTSCLAW_STEP_NUDGE_AT, default 8", async () => {
 
 test("the main loop passes prepareStep with wrapUpStep (source check)", () => {
   const source = readFileSync(new URL("../dist/engine.js", import.meta.url), "utf8");
-  assert.match(source, /prepareStep: \(\{ stepNumber \}\) => wrapUpStep\(stepNumber, this\.config\.maxTurns, mainSystem\)/);
+  assert.match(source, /prepareStep: \(\{ stepNumber, steps \}\) => wrapUpStep\(stepNumber, this\.config\.maxTurns, mainSystem, stepNudgeAt\(\), \{\s*used: toolCallsSoFar\(steps\),\s*max: mainToolBudget,/);
 });
 
 function verifier(replies) {

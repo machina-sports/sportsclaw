@@ -539,6 +539,32 @@ export function stepNudgeAt(env: NodeJS.ProcessEnv = process.env): number {
   return Number.isInteger(value) && value >= 0 ? value : DEFAULT_STEP_NUDGE_AT;
 }
 
+/** Default tool-call budgets for one answer (SPORTSCLAW_TOOL_BUDGET / SPORTSCLAW_FOLLOWUP_TOOL_BUDGET; 0 turns one off). */
+export const DEFAULT_TOOL_BUDGET = 16;
+export const DEFAULT_FOLLOWUP_TOOL_BUDGET = 10;
+
+/**
+ * How many tool calls one answer may make before tools go off and the model
+ * answers from what it has. The step limit (maxTurns, 25) counts steps, and a
+ * step can hold many calls, so it never stopped the slow tail: "why" follow-ups
+ * ran 18+ calls and odds questions 14, each a few seconds, past the 18 s target.
+ * Follow-ups get the tighter budget: the previous answer already holds most
+ * of the data. 0 turns a budget off.
+ */
+export function toolBudget(isFollowUp: boolean, env: NodeJS.ProcessEnv = process.env): number {
+  const name = isFollowUp ? "SPORTSCLAW_FOLLOWUP_TOOL_BUDGET" : "SPORTSCLAW_TOOL_BUDGET";
+  const fallback = isFollowUp ? DEFAULT_FOLLOWUP_TOOL_BUDGET : DEFAULT_TOOL_BUDGET;
+  const raw = env[name]?.trim();
+  if (!raw) return fallback;
+  const value = Number(raw);
+  return Number.isInteger(value) && value >= 0 ? value : fallback;
+}
+
+/** Tool calls made so far in this answer's loop. */
+export function toolCallsSoFar(steps: ReadonlyArray<{ toolCalls?: ReadonlyArray<unknown> }> | undefined): number {
+  return (steps ?? []).reduce((sum, step) => sum + (step.toolCalls?.length ?? 0), 0);
+}
+
 /**
  * Near the turn limit, tell the model to finish; on the last step, take the
  * tools away so it answers. Long loops otherwise ended with no reply at the
@@ -553,8 +579,31 @@ export function wrapUpStep(
   maxTurns: number,
   system: string,
   nudgeAt: number = stepNudgeAt(),
+  budget?: { used: number; max: number },
 ): { system: string; toolChoice?: "none" } | undefined {
   if (maxTurns < 4) return undefined;
+  if (budget && budget.max > 0 && stepNumber < maxTurns - 1) {
+    if (budget.used >= budget.max) {
+      return {
+        system:
+          system +
+          "\n\n## Tool budget\n\n" +
+          `You have made ${budget.used} tool calls for this question, the most one answer may use. Tools are off: ` +
+          "answer now from the data you already have, in the requested format. Say briefly what could not be checked.",
+        toolChoice: "none",
+      };
+    }
+    const left = budget.max - budget.used;
+    if (left <= Math.max(2, Math.ceil(budget.max / 4))) {
+      return {
+        system:
+          system +
+          "\n\n## Tool budget\n\n" +
+          `You can make at most ${left} more tool call${left === 1 ? "" : "s"} for this question. ` +
+          "Make only the calls the answer truly needs, all together in this one step (they run in parallel), then answer.",
+      };
+    }
+  }
   if (stepNumber < maxTurns - 2) {
     if (nudgeAt <= 0 || stepNumber < nudgeAt) return undefined;
     return {
@@ -6782,6 +6831,7 @@ export class sportsclawEngine {
     if (mainThinkingBudget !== this.config.thinkingBudget) {
       console.error(`[sportsclaw] turn_lane ${JSON.stringify({ lane: "quick", thinkingBudget: mainThinkingBudget })}`);
     }
+    const mainToolBudget = toolBudget(isFollowUp);
     const callLLM = (messagesOverride?: Message[]) =>
       mainCall({ purpose: "chat" }, {
         model: this.mainModel,
@@ -6809,7 +6859,11 @@ export class sportsclawEngine {
         ...(toolChoice ? { toolChoice } : {}),
         abortSignal: options?.abortSignal,
         stopWhen: stepCountIs(this.config.maxTurns),
-        prepareStep: ({ stepNumber }) => wrapUpStep(stepNumber, this.config.maxTurns, mainSystem),
+        prepareStep: ({ stepNumber, steps }) =>
+          wrapUpStep(stepNumber, this.config.maxTurns, mainSystem, stepNudgeAt(), {
+            used: toolCallsSoFar(steps),
+            max: mainToolBudget,
+          }),
         maxOutputTokens: budgets.main,
         ...(() => {
           const opts = buildProviderOptions(this.config.provider, mainThinkingBudget);
