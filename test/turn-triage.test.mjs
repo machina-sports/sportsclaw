@@ -103,3 +103,30 @@ describe("quick lane (SPORTSCLAW_TURN_TRIAGE=lanes)", () => {
     assert.equal(await quickLaneThinkingBudget("lanes", slow, 8192, {}, 20), 8192);
   });
 });
+
+describe("new-question note", async () => {
+  const { newQuestionNote, NEW_QUESTION_NOTE } = await import("../dist/turn-triage.js");
+  const triage = (depends) => Promise.resolve({ provider: "jev", latencyMs: 1, answers: { depends_on_history: depends } });
+
+  it("adds the note when a turn with history does not depend on it", async () => {
+    assert.equal(await newQuestionNote("lanes", triage(0.04), true), NEW_QUESTION_NOTE);
+  });
+
+  it("leaves real follow-ups, first turns, other modes and missing triage alone", async () => {
+    assert.equal(await newQuestionNote("lanes", triage(0.9), true), undefined);
+    assert.equal(await newQuestionNote("lanes", triage(0.04), false), undefined);
+    assert.equal(await newQuestionNote("shadow", triage(0.04), true), undefined);
+    assert.equal(await newQuestionNote("lanes", undefined, true), undefined);
+    assert.equal(await newQuestionNote("lanes", Promise.reject(new Error("x")), true), undefined);
+  });
+
+  it("does not wait past its bound for a slow triage", async () => {
+    const slow = new Promise((resolve) => setTimeout(() => resolve({ answers: { depends_on_history: 0 } }), 200));
+    assert.equal(await newQuestionNote("lanes", slow, true, 10), undefined);
+  });
+
+  it("tells the model to keep the current message's language and not narrow the topic", () => {
+    assert.match(NEW_QUESTION_NOTE, /language of the current message/);
+    assert.match(NEW_QUESTION_NOTE, /all sports/);
+  });
+});
