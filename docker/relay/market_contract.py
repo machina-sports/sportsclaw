@@ -8,7 +8,7 @@ stack.
     MarketTurnInput  {contract, nonce}
     MarketTurnResult {contract, nonce, markets: [market-card-v1] (0..3),
                       reasonCode: "denied" | "none_found" | None, checkedAt | None}
-    market-card-v1   {contract, venue: "polymarket", id, question, slug, eventSlug,
+    market-card-v1   {contract, venue: "polymarket" | "kalshi", id, question, slug, eventSlug,
                       status, outcomes: [{name, price}] (2..4), volume, liquidity,
                       gameStartTime, readAt}
 
@@ -25,7 +25,7 @@ import re
 
 MARKET_TURN_CONTRACT = "market-turn-v1"
 MARKET_CARD_CONTRACT = "market-card-v1"
-VENUE = "polymarket"
+VENUES = ("polymarket", "kalshi")
 MAX_MARKETS = 3
 MAX_ID_CHARS = 64
 MAX_QUESTION_CHARS = 300
@@ -38,7 +38,8 @@ MAX_GAME_START_CHARS = 40
 _REASONS = {"denied", "none_found"}
 _STATUSES = {"active", "closed", "inactive"}
 _NONCE = re.compile(r"[A-Za-z0-9_-]{16,64}")
-_ID = re.compile(r"[A-Za-z0-9_-]+")
+# Polymarket ids are digits; Kalshi tickers are upper-case words joined by `-`, some with a `.`.
+_ID = re.compile(r"[A-Za-z0-9_.-]+")
 _SLUG = re.compile(r"[a-z0-9-]*")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 # ASCII digits only, like \d in a JavaScript RegExp without the u flag.
@@ -102,7 +103,7 @@ def _parse_outcome(value):
 
 def parse_market_card(value):
     raw = _exact(value, _CARD_KEYS)
-    if raw is None or raw["contract"] != MARKET_CARD_CONTRACT or raw["venue"] != VENUE:
+    if raw is None or raw["contract"] != MARKET_CARD_CONTRACT or raw["venue"] not in VENUES:
         return None
     card_id, status, outcomes = raw["id"], raw["status"], raw["outcomes"]
     if type(card_id) is not str or len(card_id) > MAX_ID_CHARS or not _ID.fullmatch(card_id):
@@ -126,7 +127,7 @@ def parse_market_card(value):
         return None
     if type(raw["readAt"]) is not str or not _READ_AT.fullmatch(raw["readAt"]):
         return None
-    return {"contract": MARKET_CARD_CONTRACT, "venue": VENUE, "id": card_id, "question": raw["question"],
+    return {"contract": MARKET_CARD_CONTRACT, "venue": raw["venue"], "id": card_id, "question": raw["question"],
             "slug": raw["slug"], "eventSlug": raw["eventSlug"], "status": status, "outcomes": parsed,
             "volume": raw["volume"], "liquidity": raw["liquidity"], "gameStartTime": start,
             "readAt": raw["readAt"]}
