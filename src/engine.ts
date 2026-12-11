@@ -3297,13 +3297,15 @@ export class sportsclawEngine {
             if (!content || typeof content !== "string") {
               return "Error: content parameter is required and must be a string.";
             }
-            if (verbose) {
-              console.error(
-                `[sportsclaw] update_fan_profile: ${content.slice(0, 200)}...`
-              );
+            try {
+              await memory.writeFanProfile(content);
+              if (verbose) console.error("[sportsclaw] fan_profile_write outcome=acknowledged");
+              return "Fan profile updated.";
+            } catch {
+              // Scope, profile text, and upstream response can contain private data.
+              console.error("[sportsclaw] fan_profile_write outcome=unconfirmed");
+              return "Fan profile write was not confirmed.";
             }
-            await memory.writeFanProfile(content);
-            return "Fan profile updated.";
           },
         });
       }
