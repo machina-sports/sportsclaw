@@ -75,10 +75,17 @@ from artifact_contract import (
     parse_artifact_turn_result,
 )
 from market_contract import (
+    COMBO_CARD_CONTRACT,
     MARKET_TURN_CONTRACT,
     market_cards_enabled,
     parse_market_turn_input,
     parse_market_turn_result,
+)
+from stat_contract import (
+    STAT_TURN_CONTRACT,
+    parse_stat_turn_input,
+    parse_stat_turn_result,
+    stat_cards_enabled,
 )
 from slip_contract import (
     TURN_CONTRACT as SLIP_TURN_CONTRACT,
@@ -255,8 +262,8 @@ def query_guard(handler):
                 if body["tools"] != "none":
                     raise ValueError('tools must be "none"')
                 # Slips, artifacts and market cards need their output tools.
-                if any(key in body for key in ("slip", "artifact", "market")):
-                    raise ValueError('tools "none" cannot be combined with slip, artifact or market')
+                if any(key in body for key in ("slip", "artifact", "market", "stat")):
+                    raise ValueError('tools "none" cannot be combined with slip, artifact, market or stat')
             if "max_turns" in body:
                 turns = body["max_turns"]
                 if isinstance(turns, bool) or not isinstance(turns, int) or not 1 <= turns <= MAX_QUERY_TURNS:
@@ -279,6 +286,12 @@ def query_guard(handler):
                     raise ValueError("market requires history_mode caller with history")
                 if parse_market_turn_input(body["market"]) is None:
                     raise ValueError("invalid market")
+            if "stat" in body:
+                # Opt-in stat-turn-v1: caller history only, independent of the others.
+                if body.get("history_mode") != "caller" or "history" not in body:
+                    raise ValueError("stat requires history_mode caller with history")
+                if parse_stat_turn_input(body["stat"]) is None:
+                    raise ValueError("invalid stat")
             if "progress" in body and _progress_contract(body) is None:
                 # Opt-in run-progress-v1/v2: the sync route answers as NDJSON progress, then its usual body.
                 # v2 adds the answer text as the model writes it.
@@ -295,6 +308,8 @@ def query_guard(handler):
             return web.json_response({"status": False, "error": "artifact contract unavailable"}, status=503)
         if "market" in body and not market_cards_enabled():
             return web.json_response({"status": False, "error": "market contract unavailable"}, status=503)
+        if "stat" in body and not stat_cards_enabled():
+            return web.json_response({"status": False, "error": "stat contract unavailable"}, status=503)
         app = request.app
         if not await _admit_query(app):
             return web.json_response({"status": False, "error": "query capacity exhausted"}, status=429)
@@ -380,6 +395,9 @@ async def capabilities(request):
             **({"slip_contract": SLIP_TURN_CONTRACT} if slip_enabled() else {}),
             **({"artifact_contract": ARTIFACT_TURN_CONTRACT} if artifacts_enabled() else {}),
             **({"market_contract": MARKET_TURN_CONTRACT} if market_cards_enabled() else {}),
+            # A market input may add `combo` only on a relay that lists it here.
+            **({"combo_contract": COMBO_CARD_CONTRACT} if market_cards_enabled() else {}),
+            **({"stat_contract": STAT_TURN_CONTRACT} if stat_cards_enabled() else {}),
             "steps_contract": RUN_STEPS_CONTRACT,
             # The oldest contract stays here for callers that read one value; the list has every version.
             "progress_contract": RUN_PROGRESS_CONTRACT,
@@ -624,6 +642,9 @@ async def query_stream(request: web.Request) -> web.StreamResponse:
         # Same rule for market cards: no per-response acknowledgement on a stream.
         return web.json_response(
             {"status": False, "error": "market is only supported on /api/query/sync"}, status=400)
+    if "stat" in body:
+        return web.json_response(
+            {"status": False, "error": "stat is only supported on /api/query/sync"}, status=400)
     if "steps" in body:
         # The stream already carries every progress event; the summary is a sync acknowledgement.
         return web.json_response(
@@ -759,6 +780,8 @@ async def _query_sync_result(body: dict, user_id: str, timeout: int, on_progress
     artifact_input = body.get("artifact")
     # Validated by query_guard. Market questions and prices never reach the logs.
     market_input = body.get("market")
+    # Validated by query_guard. Player names and game values never reach the logs.
+    stat_input = body.get("stat")
 
     log(f"sync: request prompt_chars={len(prompt)} caller_history={'history' in body}")
 
@@ -838,6 +861,9 @@ async def _query_sync_result(body: dict, user_id: str, timeout: int, on_progress
             log(f"sync: {parse_failures} NDJSON line(s) failed to parse")
 
         if error_text or returncode != 0:
+            # The engine's own error line (short, no prompt or answer text), so
+            # a failed run's cause survives in the relay log.
+            log(f"sync: engine error exit={returncode} error={_error_summary(error_text)}")
             return {
                 "status": False,
                 "error": error_text or "Query engine failed",
@@ -919,6 +945,29 @@ async def _query_sync_result(body: dict, user_id: str, timeout: int, on_progress
                 "elapsed_ms": elapsed_ms,
             }, 502
 
+        # Same rule for stat cards: exactly one native result echoing this request's nonce.
+        stat_result = None
+        if result_text is not None and stat_input is not None:
+            if len(result_events) == 1:
+                stat_result = parse_stat_turn_result(result_events[0].get("stat"), stat_input)
+            if stat_result is None:
+                log("sync: stat acknowledgement missing or invalid")
+                return {
+                    "status": False,
+                    "error": "stat acknowledgement missing or invalid",
+                    "user_id": user_id,
+                    "elapsed_ms": elapsed_ms,
+                }, 502
+            log(f"sync: stat cards={len(stat_result['cards'])}" if stat_result["cards"] else f"sync: stat {stat_result['reasonCode'] or 'none'}")
+        elif any("stat" in event for event in result_events):
+            log("sync: unrequested stat result refused")
+            return {
+                "status": False,
+                "error": "unrequested stat result",
+                "user_id": user_id,
+                "elapsed_ms": elapsed_ms,
+            }, 502
+
         if result_text is not None:
             resp = {
                 "status": True,
@@ -940,6 +989,8 @@ async def _query_sync_result(body: dict, user_id: str, timeout: int, on_progress
                     resp["report_verification"] = verification
             if market_result is not None:
                 resp["market"] = market_result
+            if stat_result is not None:
+                resp["stat"] = stat_result
             if "steps" in body:
                 resp["steps"] = {"contract": RUN_STEPS_CONTRACT, "steps": steps}
                 log(f"sync: {len(resp['steps']['steps'])} step(s)")
@@ -1169,6 +1220,18 @@ MAX_RUN_STEPS = 50
 MAX_STEP_MS = 24 * 60 * 60 * 1000
 
 
+def _error_summary(error, limit=200):
+    """One short line for an engine error event, whatever its shape."""
+    if error is None:
+        return "none"
+    if isinstance(error, dict):
+        inner = error.get("message") or error.get("error")
+        text = inner if isinstance(inner, str) else json.dumps(error, default=str)
+    else:
+        text = str(error)
+    return " ".join(text.split())[:limit]
+
+
 def _run_step(event: dict) -> dict | None:
     """Keep only display metadata from a valid tool finish event."""
     name, skill = event.get("toolName"), event.get("skillName")
@@ -1355,6 +1418,8 @@ def _build_stdin(body: dict) -> bytes | None:
         payload["artifact"] = body["artifact"]
     if body.get("market") is not None:
         payload["market"] = body["market"]
+    if body.get("stat") is not None:
+        payload["stat"] = body["stat"]
     return json.dumps(payload).encode()
 
 

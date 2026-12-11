@@ -62,6 +62,11 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 \
           "$RUNNER_TEMP/relay-history-venv/bin/python" -m unittest discover -s docker/relay -p test_hosted_history.py
           "$RUNNER_TEMP/relay-history-venv/bin/python" -m unittest discover -s docker/relay -p test_query_runtime.py
+      - name: Relay output contracts (stubbed aiohttp, fake CLI, stdlib only)
+        run: |
+          python3 -m unittest discover -s docker/relay -p test_market_contract.py
+          python3 -m unittest discover -s docker/relay -p test_artifact_contract.py
+          python3 -m unittest discover -s docker/relay -p test_slip_contract.py
       - name: Decision-score eval harness (offline, no network, stdlib only)
         run: python3 -m unittest discover -s eval/decision-score -p 'test_*.py'
 

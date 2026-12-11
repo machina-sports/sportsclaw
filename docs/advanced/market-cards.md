@@ -122,9 +122,28 @@ evidence check.
   [`docker/relay/market_contract.py`](https://github.com/machina-sports/sportsclaw/blob/main/docker/relay/market_contract.py) for the validation the
   relay applies in both directions.
 
+## Combo cards (`combo-card-v1`)
+
+An opt-in on top of `market-turn-v1` that explains a multi-leg position. It never places one.
+
+- **Ask:** add `"combo": "combo-card-v1"` to the market input. Only then is `explain_combo` offered,
+  and only then does the result carry a `combo` key: a combo card, or `null` when none was given
+  (and always `null` when the run was denied). A relay lists `combo_contract` in
+  `GET /api/capabilities` when it accepts the key; an older relay refuses it.
+- **Tool:** `explain_combo({ legs: [{ market_id, outcome, case, source }] })`, 2 to 6 legs on
+  distinct, active markets read in this run. The outcome must be one of the market's own names.
+  `case` (one sentence, at most 200 characters) and `source` (a name, at most 60) are the only
+  model-written text, and neither may hold a link. If any leg is refused, nothing is shown and the
+  tool says why; a later call replaces the combo.
+- **Card:** `{ contract, legs: [{ venue, marketId, question, outcome, price, readAt, case, source }],
+  combinedPrice, sharedEvent }`. Question, price and read time are copied from the tool result.
+  `combinedPrice` is the product of the leg prices rounded to 4 decimals, which is the combined
+  price only if the legs were independent. `sharedEvent` is true when two or more legs were read
+  under the same event, so they are likely correlated.
+
 ## Not covered
 
-- Kalshi and sportsbook lines.
+- Sportsbook lines.
 - Price history ("what changed"): a caller that keeps cards can compare two reads itself.
 - Any check that the cited market is the one the answer is about.
 - Any check that an empty listing was the right search for the question. `none_found` reports

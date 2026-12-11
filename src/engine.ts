@@ -30,11 +30,11 @@ import {
   parseAnswerCheck,
 } from "./answer-check.js";
 import { REMOVED_MARKER, screenItems, screenUntrustedText } from "./untrusted-screen.js";
-import { CITATION_RULE, DATA_TOOLS_FIRST_MESSAGE, decideCoverage, webToolOutcome } from "./web-coverage.js";
+import { answerLinksAllowed, citationRule, DATA_TOOLS_FIRST_MESSAGE, decideCoverage, webToolOutcome } from "./web-coverage.js";
 import { MAX_FETCHES_PER_TURN, WEB_FETCH_DESCRIPTION, WEB_FETCH_TOOL, runWebFetch } from "./web-fetch.js";
 import {
   MAX_SEARCHES_PER_TURN,
-  WEB_SEARCH_DESCRIPTION,
+  webSearchDescription,
   WEB_SEARCH_TOOL,
   runWebSearch,
   webSearchMode,
@@ -141,7 +141,7 @@ import {
 import { isGuideIntent, generateGuideResponse } from "./guide.js";
 import { createImageTriage } from "./media-triage.js";
 import { classifyQueryComplexity } from "./routing/complexity.js";
-import { createTurnTriage, quickLaneThinkingBudget, turnTriageMode, type TurnTriage } from "./turn-triage.js";
+import { createTurnTriage, newQuestionNote, quickLaneThinkingBudget, turnTriageMode, type TurnTriage } from "./turn-triage.js";
 import { recordTokens, tokensUsedToday } from "./token-ledger.js";
 import { createTask, listTasks, completeTask } from "./taskbus.js";
 import { renderChart, type ChartType, type BracketMatch } from "./charts.js";
@@ -188,6 +188,8 @@ import {
 } from "./artifact-output.js";
 import {
   MARKET_OUTPUT_TOOL_NAME,
+  COMBO_OUTPUT_TOOL_NAME,
+  comboPromptSection,
   createMarketCardCollector,
   marketPromptSection,
   marketTurnResult,
@@ -196,6 +198,16 @@ import {
   type MarketTurnInput,
   type MarketTurnResult,
 } from "./market-cards.js";
+import {
+  STAT_OUTPUT_TOOL_NAME,
+  createStatCardCollector,
+  parseStatTurnInput,
+  statPromptSection,
+  statTurnResult,
+  type StatCardCollector,
+  type StatTurnInput,
+  type StatTurnResult,
+} from "./stat-cards.js";
 import {
   SLIP_DECISION_CONTRACT,
   runSlipDecision,
@@ -1286,6 +1298,15 @@ interface ArtifactRun {
 interface MarketRun {
   input: MarketTurnInput;
   collector: MarketCardCollector;
+  /** The capability was refused by an explicit tool allowlist. */
+  denied: boolean;
+  /** The combo explainer was asked for but refused by an explicit tool allowlist. */
+  comboDenied?: boolean;
+}
+
+interface StatRun {
+  input: StatTurnInput;
+  collector: StatCardCollector;
   /** The capability was refused by an explicit tool allowlist. */
   denied: boolean;
 }
@@ -2736,7 +2757,7 @@ export class sportsclawEngine {
     succeededToolResultsThisTurn?: Map<string, string>,
     queryProvenanceThisTurn?: Map<string, QueryProvenance>,
     /** Sees each successful registry result whole, with the time it was really fetched. A pure observer. */
-    observeToolResult?: (toolName: string, content: string, fetchedAtMs: number) => void,
+    observeToolResult?: (toolName: string, content: string, fetchedAtMs: number, args?: Record<string, unknown>) => void,
     /** Asks a person to approve a gated call while the run waits (chat listeners). */
     requestApproval?: RunOptions["requestApproval"],
   ): ToolSet {
@@ -2854,7 +2875,7 @@ export class sportsclawEngine {
 
           // Before any capping: the observer reads the result the tool really returned.
           try {
-            observeToolResult?.(spec.name, result.content, result.fetchedAt ?? Date.now());
+            observeToolResult?.(spec.name, result.content, result.fetchedAt ?? Date.now(), args);
           } catch {
             // An observer can never fail a tool call.
           }
@@ -3346,13 +3367,15 @@ export class sportsclawEngine {
             if (!content || typeof content !== "string") {
               return "Error: content parameter is required and must be a string.";
             }
-            if (verbose) {
-              console.error(
-                `[sportsclaw] update_fan_profile: ${content.slice(0, 200)}...`
-              );
+            try {
+              await memory.writeFanProfile(content);
+              if (verbose) console.error("[sportsclaw] fan_profile_write outcome=acknowledged");
+              return "Fan profile updated.";
+            } catch {
+              // Scope, profile text, and upstream response can contain private data.
+              console.error("[sportsclaw] fan_profile_write outcome=unconfirmed");
+              return "Fan profile write was not confirmed.";
             }
-            await memory.writeFanProfile(content);
-            return "Fan profile updated.";
           },
         });
       }
@@ -4105,7 +4128,7 @@ export class sportsclawEngine {
       // decision says no offered data tool carries what the question needs.
       const webHeld = async (): Promise<boolean> => !dataToolTried && (await this._webCoverage?.()) !== false;
       toolMap[WEB_SEARCH_TOOL] = defineTool({
-        description: WEB_SEARCH_DESCRIPTION,
+        description: webSearchDescription(answerLinksAllowed()),
         inputSchema: jsonSchema({
           type: "object",
           properties: {
@@ -4122,7 +4145,7 @@ export class sportsclawEngine {
           searchesThisTurn += 1;
           const found = await runWebSearch(args.query, { abortSignal });
           if (!found.found) return found;
-          const cited = { ...found, citation_rule: CITATION_RULE };
+          const cited = { ...found, citation_rule: citationRule() };
           // Snippets are untrusted page text: drop any written to the assistant.
           const { drop } = await screenItems(found.results.map((r) => `${r.title} — ${r.snippet}`), { abortSignal });
           if (!drop.length) return cited;
@@ -4150,7 +4173,7 @@ export class sportsclawEngine {
           fetchesThisTurn += 1;
           const page = await runWebFetch(args.url, { offset: args.offset, abortSignal });
           if (!page.ok) return page;
-          const cited = { ...page, citation_rule: CITATION_RULE };
+          const cited = { ...page, citation_rule: citationRule() };
           // Page text is untrusted: lines written to the assistant are replaced with a marker.
           // The title is page text too, so it is screened as the first line.
           const screened = await screenUntrustedText(`${page.title ?? "-"}\n${page.content}`, { abortSignal });
@@ -5612,7 +5635,7 @@ export class sportsclawEngine {
   }
 
   private async runExclusiveTurn(userPrompt: string, options?: RunOptions): Promise<string> {
-    if (!options || (options.slip === undefined && options.artifact === undefined && options.market === undefined)) return this.runTurn(userPrompt, options);
+    if (!options || (options.slip === undefined && options.artifact === undefined && options.market === undefined && options.stat === undefined)) return this.runTurn(userPrompt, options);
 
     // Explicit market-card mode: validate before any model, tool or credential work.
     let market: MarketRun | undefined;
@@ -5621,6 +5644,15 @@ export class sportsclawEngine {
       const input = parseMarketTurnInput(options.market);
       if (!input) throw new Error("invalid market turn input");
       market = { input, collector: createMarketCardCollector(), denied: false };
+    }
+
+    // Explicit stat-chart mode: validate before any model, tool or credential work.
+    let stat: StatRun | undefined;
+    if (options.stat !== undefined) {
+      if (typeof options.onStatResult !== "function") throw new Error("stat mode requires an onStatResult observer");
+      const input = parseStatTurnInput(options.stat);
+      if (!input) throw new Error("invalid stat turn input");
+      stat = { input, collector: createStatCardCollector(), denied: false };
     }
 
     // Explicit artifact mode: validate before any model, tool or credential work.
@@ -5647,11 +5679,21 @@ export class sportsclawEngine {
     }
 
     // The slip decision and the artifact result are made inside runTurn, before persistence.
-    const text = await this.runTurn(userPrompt, options, slip, artifact, market);
+    const text = await this.runTurn(userPrompt, options, slip, artifact, market, stat);
+
+    if (stat) {
+      // Every game value is a copy of this run's own game-log results.
+      const result: StatTurnResult = statTurnResult(stat.input, stat.collector, stat.denied);
+      try {
+        options.onStatResult!(result);
+      } catch {
+        throw new Error("stat result observer failed");
+      }
+    }
 
     if (market) {
       // Cards are copies of this run's own tool results: nothing here is model-written data.
-      const result: MarketTurnResult = marketTurnResult(market.input, market.collector, market.denied);
+      const result: MarketTurnResult = marketTurnResult(market.input, market.collector, market.denied, market.comboDenied === true);
       try {
         options.onMarketResult!(result);
       } catch {
@@ -5723,7 +5765,7 @@ export class sportsclawEngine {
     artifact.result = { ...base, artifact: captured, reasonCode: null };
   }
 
-  private async runTurn(userPrompt: string, options?: RunOptions, slip?: SlipRun, artifact?: ArtifactRun, market?: MarketRun): Promise<string> {
+  private async runTurn(userPrompt: string, options?: RunOptions, slip?: SlipRun, artifact?: ArtifactRun, market?: MarketRun, stat?: StatRun): Promise<string> {
     if (options?.history !== undefined && options.historyMode !== "caller") {
       throw new Error("history is only accepted with historyMode caller");
     }
@@ -6169,7 +6211,12 @@ export class sportsclawEngine {
       options?.chatId,
       succeededToolResultsThisTurn,
       queryProvenanceThisTurn,
-      market ? (toolName, content, fetchedAtMs) => market.collector.record(toolName, content, fetchedAtMs) : undefined,
+      market || stat
+        ? (toolName, content, fetchedAtMs, args) => {
+            market?.collector.record(toolName, content, fetchedAtMs);
+            stat?.collector.record(toolName, content, fetchedAtMs, args);
+          }
+        : undefined,
       options?.requestApproval,
     );
     if ((options?.delegationDepth ?? 0) > 0) {
@@ -6203,6 +6250,19 @@ export class sportsclawEngine {
         market.denied = true;
       } else {
         tools[MARKET_OUTPUT_TOOL_NAME] = market.collector.tool;
+        // The combo explainer rides on the same opt-in, only for a caller that asked for it.
+        if (market.input.combo) {
+          if (this.config.toolAllowlist && !this.config.toolAllowlist.includes(COMBO_OUTPUT_TOOL_NAME)) market.comboDenied = true;
+          else tools[COMBO_OUTPUT_TOOL_NAME] = market.collector.comboTool;
+        }
+      }
+    }
+    if (stat) {
+      if (this.config.toolAllowlist && !this.config.toolAllowlist.includes(STAT_OUTPUT_TOOL_NAME)) {
+        stat.denied = true;
+      } else {
+        tools[STAT_OUTPUT_TOOL_NAME] = stat.collector.tool;
+        stat.collector.question(sanitizedPrompt);
       }
     }
     emitProgress?.({ type: "phase", label: "Routing to skills" });
@@ -6418,7 +6478,10 @@ export class sportsclawEngine {
 
     const slipSection = slip && !slip.denied ? slipPromptSection(slip.input.context) : "";
     const artifactSection = !artifact || artifact.denied ? "" : artifactPromptSection();
-    const marketSection = !market || market.denied ? "" : marketPromptSection();
+    const marketSection = !market || market.denied
+      ? ""
+      : marketPromptSection() + (market.input.combo && !market.comboDenied ? comboPromptSection() : "");
+    const statSection = !stat || stat.denied ? "" : statPromptSection();
 
     if (this.config.verbose && routing.decision) {
       const d = routing.decision;
@@ -6535,7 +6598,7 @@ export class sportsclawEngine {
         );
       }
       // Lanes are partial drafts that get synthesized: none offers the artifact tool.
-      const laneTools = Object.fromEntries(Object.entries(tools).filter(([name]) => name !== ARTIFACT_OUTPUT_TOOL_NAME && name !== MARKET_OUTPUT_TOOL_NAME));
+      const laneTools = Object.fromEntries(Object.entries(tools).filter(([name]) => name !== ARTIFACT_OUTPUT_TOOL_NAME && name !== MARKET_OUTPUT_TOOL_NAME && name !== COMBO_OUTPUT_TOOL_NAME && name !== STAT_OUTPUT_TOOL_NAME));
       const allToolNames = Object.keys(laneTools);
       const parallelMaxTurns = Math.max(5, Math.floor(this.config.maxTurns / 2));
       const providerOpts = buildProviderOptions(this.config.provider, this.config.thinkingBudget);
@@ -6553,7 +6616,7 @@ export class sportsclawEngine {
           ? (agentRoutedTools ?? routedTools)?.filter((name) => routedTools?.includes(name))
           : agentRoutedTools);
         const agentActiveTools = finalizeActiveTools({
-          routedActiveTools: laneRoutedTools?.filter((name) => name !== ARTIFACT_OUTPUT_TOOL_NAME && name !== MARKET_OUTPUT_TOOL_NAME),
+          routedActiveTools: laneRoutedTools?.filter((name) => name !== ARTIFACT_OUTPUT_TOOL_NAME && name !== MARKET_OUTPUT_TOOL_NAME && name !== COMBO_OUTPUT_TOOL_NAME && name !== STAT_OUTPUT_TOOL_NAME),
           isFollowUp,
           lowConfidence: !advisory && Boolean(
             routing.decision && routing.decision.confidence < this.config.clarifyThreshold
@@ -6811,7 +6874,8 @@ export class sportsclawEngine {
       // The market selector only names markets already fetched: not evidence either.
       // A web call refused before any request (the gate, the per-turn limits) contributed nothing.
       const dataSource = !toolCall.toolName.startsWith("update_") && web !== "not_run" &&
-        toolCall.toolName !== ARTIFACT_OUTPUT_TOOL_NAME && toolCall.toolName !== MARKET_OUTPUT_TOOL_NAME && toolCall.toolName !== SKILL_READ_TOOL;
+        toolCall.toolName !== ARTIFACT_OUTPUT_TOOL_NAME && toolCall.toolName !== MARKET_OUTPUT_TOOL_NAME &&
+        toolCall.toolName !== COMBO_OUTPUT_TOOL_NAME && toolCall.toolName !== STAT_OUTPUT_TOOL_NAME && toolCall.toolName !== SKILL_READ_TOOL;
       if (dataSource && toolCall.input && typeof toolCall.input === "object") {
         externalCallSignatures.set(toolCall.toolCallId, buildToolCallSignature(toolCall.toolName, toolCall.input as Record<string, unknown>));
       }
@@ -6831,7 +6895,14 @@ export class sportsclawEngine {
     if (mainThinkingBudget !== this.config.thinkingBudget) {
       console.error(`[sportsclaw] turn_lane ${JSON.stringify({ lane: "quick", thinkingBudget: mainThinkingBudget })}`);
     }
-    const mainToolBudget = toolBudget(isFollowUp);
+    // A turn with history that does not depend on it: keep it from inheriting the earlier topic and language.
+    const freshTurnNote = await newQuestionNote(this.turnTriageMode, triagePending, isFollowUp);
+    if (freshTurnNote) console.error(`[sportsclaw] turn_lane ${JSON.stringify({ lane: "new_question" })}`);
+    const answerSystemPrompt = freshTurnNote
+      ? (options?.systemPrompt ? `${options.systemPrompt}\n\n${freshTurnNote}` : freshTurnNote)
+      : options?.systemPrompt;
+    // A new question asked in a thread gets the first-question budget.
+    const mainToolBudget = toolBudget(isFollowUp && !freshTurnNote);
     const callLLM = (messagesOverride?: Message[]) =>
       mainCall({ purpose: "chat" }, {
         model: this.mainModel,
@@ -6846,13 +6917,13 @@ export class sportsclawEngine {
           recentContext: recentContextHint,
           agents: activeAgents.length > 0 ? activeAgents : undefined,
           strategyContent,
-          callerSystemPrompt: options?.systemPrompt,
+          callerSystemPrompt: answerSystemPrompt,
           ...(loopTools ? { activeToolNames: loopTools } : {}),
           memoryWritesAfterAnswer: memoryAfterAnswer,
           mediaToolNames: this._runMediaTools
             ? (activeTools ?? Object.keys(tools)).filter((name) => (MEDIA_TOOL_NAMES as readonly string[]).includes(name))
             : [],
-        }) + slipSection + artifactSection + marketSection),
+        }) + slipSection + artifactSection + marketSection + statSection),
         messages: withBrief(messagesOverride ?? this.messages),
         tools: callTools,
         ...(loopTools ? { activeTools: loopTools } : {}),
@@ -6907,6 +6978,7 @@ export class sportsclawEngine {
         // A retried call regenerates the answer: nothing from a failed attempt is kept.
         artifact?.collector.reset();
         market?.collector.reset();
+        stat?.collector.reset();
         textStream?.reset();
         result = await callLLM();
         textStream?.flush();
@@ -7236,7 +7308,7 @@ export class sportsclawEngine {
       const publicReads = this.publicDataMode()
         ? approvedPool.filter((name) =>
             mayRun(name) && !name.startsWith("mcp__") && this.registry.getSkillName(name) !== undefined &&
-            name !== ARTIFACT_OUTPUT_TOOL_NAME && name !== MARKET_OUTPUT_TOOL_NAME && name !== SLIP_OUTPUT_TOOL_NAME && name !== SKILL_READ_TOOL)
+            name !== ARTIFACT_OUTPUT_TOOL_NAME && name !== MARKET_OUTPUT_TOOL_NAME && name !== COMBO_OUTPUT_TOOL_NAME && name !== STAT_OUTPUT_TOOL_NAME && name !== SLIP_OUTPUT_TOOL_NAME && name !== SKILL_READ_TOOL)
         : [];
       if (publicReads.length > 0 && mayRun(QUERY_TOOL_RESULT_TOOL)) publicReads.push(QUERY_TOOL_RESULT_TOOL);
       const mainSteps = result.steps;

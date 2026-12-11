@@ -73,7 +73,7 @@ SPARSE = dict(CARD, id="2", slug="", eventSlug=None, status="closed", volume=Non
                                             {"name": "C", "price": 0.5}, {"name": "D", "price": 0.25}])
 HISTORY = [{"role": "user", "content": "earlier"}, {"role": "assistant", "content": "Noted."}]
 PROSE = "Flamengo are favored at 62 percent."
-PRIVATE_MARKERS = ("PRIVATE_QUESTION", "PRIVATE_OUTCOME")
+PRIVATE_MARKERS = ("PRIVATE_QUESTION", "PRIVATE_OUTCOME", "PRIVATE_CASE", "PRIVATE_PLAYER")
 
 ARTIFACT_TURN = {"contract": "artifact-turn-v1", "nonce": "nonce_artifact_abc12345"}
 ARTIFACT_RESULT = dict(ARTIFACT_TURN, artifact=None, reasonCode=None)
@@ -155,6 +155,8 @@ def setUpModule():
     import relay_server as relay  # noqa: E402
     import market_contract as contract  # noqa: E402
     import slip_contract as slips  # noqa: E402
+    # The relay reads its CLI path once, at import; another test module may have imported it first.
+    relay.SPORTSCLAW_ENTRY = os.environ["SPORTSCLAW_ENTRY"]
     relay_server, market_contract, slip_contract = relay, contract, slips
 
 
@@ -284,10 +286,19 @@ class MarketContractWire(RelayCase):
             with self.subTest(label):
                 self.assertIsNone(market_contract.parse_market_card(value))
 
+    def test_kalshi_card_is_accepted(self):
+        # Mirrors the engine: Kalshi tickers carry upper-case words, `-` and sometimes a `.`.
+        kalshi = card(venue="kalshi", id="KXHIGHNY-24DEC09-B45.5", slug="kxhighny-24dec09-b45-5",
+                      eventSlug="kxhighny-24dec09", volume=None,
+                      outcomes=[{"name": "Yes", "price": 0.41}, {"name": "No", "price": 0.59}])
+        self.assertEqual(market_contract.parse_market_card(kalshi), kalshi)
+        both = result([CARD, kalshi])
+        self.assertEqual(market_contract.parse_market_turn_result(both, TURN)["markets"], [CARD, kalshi])
+
     def test_invalid_card_fields(self):
         for label, value in {
             "wrong contract": card(contract="market-card-v2"),
-            "wrong venue": card(venue="kalshi"),
+            "wrong venue": card(venue="manifold"),
             "empty id": card(id=""),
             "id over 64": card(id="a" * 65),
             "id with slash": card(id="abc/def"),
@@ -406,7 +417,7 @@ class MarketContractWire(RelayCase):
             "reason false": result(reason=False),
             "four markets": result([card(id=str(index)) for index in range(4)]),
             "duplicate ids": result([CARD, card(question="Another question?")]),
-            "invalid card": result([card(venue="kalshi")]),
+            "invalid card": result([card(venue="manifold")]),
             "one invalid card among valid": result([CARD, card(id="2", readAt="yesterday")]),
             "markets null": dict(result(), markets=None),
             "markets as object": dict(result(), markets={"0": CARD}),
@@ -515,7 +526,7 @@ class MarketSync(RelayCase):
             "missing": [{"type": "result", "text": PROSE}],
             "null": [{"type": "result", "text": PROSE, "market": None}],
             "other nonce": [{"type": "result", "text": PROSE, "market": result([CARD], nonce="nonce_other12345678")}],
-            "invalid card": [{"type": "result", "text": PROSE, "market": result([card(venue="kalshi")])}],
+            "invalid card": [{"type": "result", "text": PROSE, "market": result([card(venue="manifold")])}],
             "boolean price": [{"type": "result", "text": PROSE,
                                "market": result([card(outcomes=outcomes({"name": "Yes", "price": True}))])}],
             "duplicate ids": [{"type": "result", "text": PROSE, "market": result([CARD, CARD])}],
@@ -592,6 +603,66 @@ class MarketSync(RelayCase):
         [child] = self.spawned()
         self.assertIsNone(child["stdin"])
 
+
+
+COMBO_TURN = dict(TURN, combo="combo-card-v1")
+
+
+def leg(**changes):
+    return dict({"venue": "polymarket", "marketId": "0xabc_123-DEF", "question": "PRIVATE_QUESTION Flamengo win?",
+                 "outcome": "Yes", "price": 0.62, "readAt": CARD["readAt"],
+                 "case": "PRIVATE_CASE Unbeaten at home this season.", "source": "ESPN"}, **changes)
+
+
+COMBO = {"contract": "combo-card-v1",
+         "legs": [leg(), leg(venue="kalshi", marketId="KXBRA-26NOV29-PAL", question="Palmeiras win?", outcome="No",
+                         price=0.7)],
+         "combinedPrice": 0.434, "sharedEvent": False}
+
+
+class ComboContract(RelayCase):
+    def test_combo_opt_in_input(self):
+        self.assertEqual(market_contract.parse_market_turn_input(copy(COMBO_TURN)), COMBO_TURN)
+        for value in (dict(TURN, combo="combo-card-v2"), dict(TURN, combo=True), dict(TURN, combo=None)):
+            with self.subTest(value=value):
+                self.assertIsNone(market_contract.parse_market_turn_input(value))
+
+    def test_combo_card(self):
+        self.assertEqual(market_contract.parse_combo_card(copy(COMBO)), COMBO)
+        first, second = COMBO["legs"]
+        for label, value in {
+            "one leg": dict(COMBO, legs=[first], combinedPrice=0.62),
+            "same market twice": dict(COMBO, legs=[first, first], combinedPrice=0.3844),
+            "combined price not the product": dict(COMBO, combinedPrice=0.43),
+            "link in a case": dict(COMBO, legs=[leg(case="see https://x.y"), second]),
+            "domain as source": dict(COMBO, legs=[first, dict(second, source="kalshi.com")]),
+            "boolean price": dict(COMBO, legs=[leg(price=True), second], combinedPrice=0.7),
+            "sharedEvent not bool": dict(COMBO, sharedEvent=0),
+            "extra key": dict(COMBO, note="x"),
+            "unknown venue": dict(COMBO, legs=[leg(venue="manifold"), second]),
+        }.items():
+            with self.subTest(label):
+                self.assertIsNone(market_contract.parse_combo_card(copy(value)))
+
+    def test_combo_engine_rounding_matches(self):
+        # Math.round(0.62 * 0.7 * 0.55 * 10000) / 10000 in JavaScript.
+        self.assertEqual(market_contract.combo_price([0.62, 0.7, 0.55]), 0.2387)
+
+    def test_result_has_a_combo_key_only_when_asked(self):
+        with_combo = result([CARD], combo=copy(COMBO))
+        self.assertEqual(market_contract.parse_market_turn_result(copy(with_combo), COMBO_TURN), with_combo)
+        self.assertEqual(market_contract.parse_market_turn_result(result(combo=None), COMBO_TURN), result(combo=None))
+        self.assertIsNone(market_contract.parse_market_turn_result(result([CARD]), COMBO_TURN))
+        self.assertIsNone(market_contract.parse_market_turn_result(copy(with_combo), TURN))
+        self.assertIsNone(market_contract.parse_market_turn_result(result(reason="denied", combo=copy(COMBO)), COMBO_TURN))
+
+    def test_relay_passes_a_combo_through(self):
+        self.enable()
+        self.child_prints({"type": "result", "text": PROSE, "market": result([CARD], combo=copy(COMBO))})
+        response = self.query(body(copy(COMBO_TURN)))
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.data["market"]["combo"], COMBO)
+        self.assertEqual(json.loads(self.spawned()[-1]["stdin"])["market"], COMBO_TURN)
 
 if __name__ == "__main__":
     unittest.main()

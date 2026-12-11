@@ -102,6 +102,7 @@ COPY docker/relay/watch_intent_api.py /opt/sportsclaw/watch_intent_api.py
 COPY docker/relay/slip_contract.py /opt/sportsclaw/slip_contract.py
 COPY docker/relay/artifact_contract.py /opt/sportsclaw/artifact_contract.py
 COPY docker/relay/market_contract.py /opt/sportsclaw/market_contract.py
+COPY docker/relay/stat_contract.py /opt/sportsclaw/stat_contract.py
 COPY docker/relay/skills_catalog.py /opt/sportsclaw/skills_catalog.py
 COPY docker/relay/highlights_jobs.py /opt/sportsclaw/highlights_jobs.py
 COPY docker/relay/entrypoint.sh /opt/sportsclaw/entrypoint.sh
