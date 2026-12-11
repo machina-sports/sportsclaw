@@ -75,6 +75,7 @@ from artifact_contract import (
     parse_artifact_turn_result,
 )
 from market_contract import (
+    COMBO_CARD_CONTRACT,
     MARKET_TURN_CONTRACT,
     market_cards_enabled,
     parse_market_turn_input,
@@ -394,6 +395,8 @@ async def capabilities(request):
             **({"slip_contract": SLIP_TURN_CONTRACT} if slip_enabled() else {}),
             **({"artifact_contract": ARTIFACT_TURN_CONTRACT} if artifacts_enabled() else {}),
             **({"market_contract": MARKET_TURN_CONTRACT} if market_cards_enabled() else {}),
+            # A market input may add `combo` only on a relay that lists it here.
+            **({"combo_contract": COMBO_CARD_CONTRACT} if market_cards_enabled() else {}),
             **({"stat_contract": STAT_TURN_CONTRACT} if stat_cards_enabled() else {}),
             "steps_contract": RUN_STEPS_CONTRACT,
             # The oldest contract stays here for callers that read one value; the list has every version.

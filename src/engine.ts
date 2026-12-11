@@ -188,6 +188,8 @@ import {
 } from "./artifact-output.js";
 import {
   MARKET_OUTPUT_TOOL_NAME,
+  COMBO_OUTPUT_TOOL_NAME,
+  comboPromptSection,
   createMarketCardCollector,
   marketPromptSection,
   marketTurnResult,
@@ -1249,6 +1251,8 @@ interface MarketRun {
   collector: MarketCardCollector;
   /** The capability was refused by an explicit tool allowlist. */
   denied: boolean;
+  /** The combo explainer was asked for but refused by an explicit tool allowlist. */
+  comboDenied?: boolean;
 }
 
 interface StatRun {
@@ -5640,7 +5644,7 @@ export class sportsclawEngine {
 
     if (market) {
       // Cards are copies of this run's own tool results: nothing here is model-written data.
-      const result: MarketTurnResult = marketTurnResult(market.input, market.collector, market.denied);
+      const result: MarketTurnResult = marketTurnResult(market.input, market.collector, market.denied, market.comboDenied === true);
       try {
         options.onMarketResult!(result);
       } catch {
@@ -6197,6 +6201,11 @@ export class sportsclawEngine {
         market.denied = true;
       } else {
         tools[MARKET_OUTPUT_TOOL_NAME] = market.collector.tool;
+        // The combo explainer rides on the same opt-in, only for a caller that asked for it.
+        if (market.input.combo) {
+          if (this.config.toolAllowlist && !this.config.toolAllowlist.includes(COMBO_OUTPUT_TOOL_NAME)) market.comboDenied = true;
+          else tools[COMBO_OUTPUT_TOOL_NAME] = market.collector.comboTool;
+        }
       }
     }
     if (stat) {
@@ -6420,7 +6429,9 @@ export class sportsclawEngine {
 
     const slipSection = slip && !slip.denied ? slipPromptSection(slip.input.context) : "";
     const artifactSection = !artifact || artifact.denied ? "" : artifactPromptSection();
-    const marketSection = !market || market.denied ? "" : marketPromptSection();
+    const marketSection = !market || market.denied
+      ? ""
+      : marketPromptSection() + (market.input.combo && !market.comboDenied ? comboPromptSection() : "");
     const statSection = !stat || stat.denied ? "" : statPromptSection();
 
     if (this.config.verbose && routing.decision) {
@@ -6538,7 +6549,7 @@ export class sportsclawEngine {
         );
       }
       // Lanes are partial drafts that get synthesized: none offers the artifact tool.
-      const laneTools = Object.fromEntries(Object.entries(tools).filter(([name]) => name !== ARTIFACT_OUTPUT_TOOL_NAME && name !== MARKET_OUTPUT_TOOL_NAME && name !== STAT_OUTPUT_TOOL_NAME));
+      const laneTools = Object.fromEntries(Object.entries(tools).filter(([name]) => name !== ARTIFACT_OUTPUT_TOOL_NAME && name !== MARKET_OUTPUT_TOOL_NAME && name !== COMBO_OUTPUT_TOOL_NAME && name !== STAT_OUTPUT_TOOL_NAME));
       const allToolNames = Object.keys(laneTools);
       const parallelMaxTurns = Math.max(5, Math.floor(this.config.maxTurns / 2));
       const providerOpts = buildProviderOptions(this.config.provider, this.config.thinkingBudget);
@@ -6556,7 +6567,7 @@ export class sportsclawEngine {
           ? (agentRoutedTools ?? routedTools)?.filter((name) => routedTools?.includes(name))
           : agentRoutedTools);
         const agentActiveTools = finalizeActiveTools({
-          routedActiveTools: laneRoutedTools?.filter((name) => name !== ARTIFACT_OUTPUT_TOOL_NAME && name !== MARKET_OUTPUT_TOOL_NAME && name !== STAT_OUTPUT_TOOL_NAME),
+          routedActiveTools: laneRoutedTools?.filter((name) => name !== ARTIFACT_OUTPUT_TOOL_NAME && name !== MARKET_OUTPUT_TOOL_NAME && name !== COMBO_OUTPUT_TOOL_NAME && name !== STAT_OUTPUT_TOOL_NAME),
           isFollowUp,
           lowConfidence: !advisory && Boolean(
             routing.decision && routing.decision.confidence < this.config.clarifyThreshold
@@ -6814,7 +6825,8 @@ export class sportsclawEngine {
       // The market selector only names markets already fetched: not evidence either.
       // A web call refused before any request (the gate, the per-turn limits) contributed nothing.
       const dataSource = !toolCall.toolName.startsWith("update_") && web !== "not_run" &&
-        toolCall.toolName !== ARTIFACT_OUTPUT_TOOL_NAME && toolCall.toolName !== MARKET_OUTPUT_TOOL_NAME && toolCall.toolName !== STAT_OUTPUT_TOOL_NAME && toolCall.toolName !== SKILL_READ_TOOL;
+        toolCall.toolName !== ARTIFACT_OUTPUT_TOOL_NAME && toolCall.toolName !== MARKET_OUTPUT_TOOL_NAME &&
+        toolCall.toolName !== COMBO_OUTPUT_TOOL_NAME && toolCall.toolName !== STAT_OUTPUT_TOOL_NAME && toolCall.toolName !== SKILL_READ_TOOL;
       if (dataSource && toolCall.input && typeof toolCall.input === "object") {
         externalCallSignatures.set(toolCall.toolCallId, buildToolCallSignature(toolCall.toolName, toolCall.input as Record<string, unknown>));
       }
@@ -7241,7 +7253,7 @@ export class sportsclawEngine {
       const publicReads = this.publicDataMode()
         ? approvedPool.filter((name) =>
             mayRun(name) && !name.startsWith("mcp__") && this.registry.getSkillName(name) !== undefined &&
-            name !== ARTIFACT_OUTPUT_TOOL_NAME && name !== MARKET_OUTPUT_TOOL_NAME && name !== STAT_OUTPUT_TOOL_NAME && name !== SLIP_OUTPUT_TOOL_NAME && name !== SKILL_READ_TOOL)
+            name !== ARTIFACT_OUTPUT_TOOL_NAME && name !== MARKET_OUTPUT_TOOL_NAME && name !== COMBO_OUTPUT_TOOL_NAME && name !== STAT_OUTPUT_TOOL_NAME && name !== SLIP_OUTPUT_TOOL_NAME && name !== SKILL_READ_TOOL)
         : [];
       if (publicReads.length > 0 && mayRun(QUERY_TOOL_RESULT_TOOL)) publicReads.push(QUERY_TOOL_RESULT_TOOL);
       const mainSteps = result.steps;
