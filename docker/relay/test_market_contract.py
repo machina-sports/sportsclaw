@@ -284,10 +284,19 @@ class MarketContractWire(RelayCase):
             with self.subTest(label):
                 self.assertIsNone(market_contract.parse_market_card(value))
 
+    def test_kalshi_card_is_accepted(self):
+        # Mirrors the engine: Kalshi tickers carry upper-case words, `-` and sometimes a `.`.
+        kalshi = card(venue="kalshi", id="KXHIGHNY-24DEC09-B45.5", slug="kxhighny-24dec09-b45-5",
+                      eventSlug="kxhighny-24dec09", volume=None,
+                      outcomes=[{"name": "Yes", "price": 0.41}, {"name": "No", "price": 0.59}])
+        self.assertEqual(market_contract.parse_market_card(kalshi), kalshi)
+        both = result([CARD, kalshi])
+        self.assertEqual(market_contract.parse_market_turn_result(both, TURN)["markets"], [CARD, kalshi])
+
     def test_invalid_card_fields(self):
         for label, value in {
             "wrong contract": card(contract="market-card-v2"),
-            "wrong venue": card(venue="kalshi"),
+            "wrong venue": card(venue="manifold"),
             "empty id": card(id=""),
             "id over 64": card(id="a" * 65),
             "id with slash": card(id="abc/def"),
@@ -406,7 +415,7 @@ class MarketContractWire(RelayCase):
             "reason false": result(reason=False),
             "four markets": result([card(id=str(index)) for index in range(4)]),
             "duplicate ids": result([CARD, card(question="Another question?")]),
-            "invalid card": result([card(venue="kalshi")]),
+            "invalid card": result([card(venue="manifold")]),
             "one invalid card among valid": result([CARD, card(id="2", readAt="yesterday")]),
             "markets null": dict(result(), markets=None),
             "markets as object": dict(result(), markets={"0": CARD}),
@@ -515,7 +524,7 @@ class MarketSync(RelayCase):
             "missing": [{"type": "result", "text": PROSE}],
             "null": [{"type": "result", "text": PROSE, "market": None}],
             "other nonce": [{"type": "result", "text": PROSE, "market": result([CARD], nonce="nonce_other12345678")}],
-            "invalid card": [{"type": "result", "text": PROSE, "market": result([card(venue="kalshi")])}],
+            "invalid card": [{"type": "result", "text": PROSE, "market": result([card(venue="manifold")])}],
             "boolean price": [{"type": "result", "text": PROSE,
                                "market": result([card(outcomes=outcomes({"name": "Yes", "price": True}))])}],
             "duplicate ids": [{"type": "result", "text": PROSE, "market": result([CARD, CARD])}],
