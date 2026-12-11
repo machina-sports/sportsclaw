@@ -166,3 +166,36 @@ export async function quickLaneThinkingBudget(
   const budget = Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : DEFAULT_QUICK_THINKING_BUDGET;
   return Math.min(configured, budget);
 }
+
+/** Below this, the current message stands on its own (no unresolved reference to earlier turns). */
+export const NEW_QUESTION_THRESHOLD = 0.2;
+
+export const NEW_QUESTION_NOTE =
+  "## This turn\n" +
+  "The current message is a new question: it does not refer back to earlier turns. Answer it on its own terms. " +
+  "Do not narrow it to the sport, event, team or venue of earlier turns unless the message names them; a general " +
+  "question (\"interesting games this week\") covers all sports. Reply in the language of the current message, " +
+  "even if earlier turns used another language.";
+
+/**
+ * A system note for a turn that has earlier turns but does not depend on them.
+ * With conversation history, a general question tends to inherit the earlier
+ * topic and language ("what are the interesting games this week" after a UFC
+ * chat in Portuguese came back as Portuguese, UFC only). Lanes mode only; waits
+ * at most `waitMs` for triage, which runs beside routing.
+ */
+export async function newQuestionNote(
+  mode: "off" | "shadow" | "lanes",
+  pending: Promise<TurnTriage | undefined> | undefined,
+  hasHistory: boolean,
+  waitMs: number = QUICK_LANE_WAIT_MS
+): Promise<string | undefined> {
+  if (mode !== "lanes" || !pending || !hasHistory) return undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), waitMs); });
+  const triage = await Promise.race([pending.catch(() => undefined), late]);
+  if (timer) clearTimeout(timer);
+  const depends = triage?.answers.depends_on_history;
+  return typeof depends === "number" && depends < NEW_QUESTION_THRESHOLD ? NEW_QUESTION_NOTE : undefined;
+}
+
