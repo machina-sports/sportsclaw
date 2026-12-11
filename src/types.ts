@@ -8,6 +8,7 @@ import type { ModelMessage } from "ai";
 import type { SlipTurnInput, SlipTurnResult } from "./slip-output.js";
 import type { ArtifactTurnInput, ArtifactTurnResult } from "./artifact-output.js";
 import type { MarketTurnInput, MarketTurnResult } from "./market-cards.js";
+import type { StatTurnInput, StatTurnResult } from "./stat-cards.js";
 import type { RunTrace } from "./run-manifest.js";
 
 // ---------------------------------------------------------------------------
@@ -1070,6 +1071,13 @@ export interface RunOptions {
   market?: MarketTurnInput;
   /** Receives exactly one typed market result per successful run with `market`. */
   onMarketResult?: (result: MarketTurnResult) => void;
+  /**
+   * Opt-in `stat-turn-v1` request: offers `cite_stat_trend` for this run and
+   * copies the charted games from this run's own game-log results. Requires `onStatResult`.
+   */
+  stat?: StatTurnInput;
+  /** Receives exactly one typed stat result per successful run with `stat`. */
+  onStatResult?: (result: StatTurnResult) => void;
   /**
    * Footage clearances for this run only (sportsclawConfig.media), added to media.clearances. Each is
    * tied to one source file's sha256. Set by the app starting the run; the model cannot supply one.

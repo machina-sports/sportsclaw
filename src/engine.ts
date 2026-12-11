@@ -197,6 +197,16 @@ import {
   type MarketTurnResult,
 } from "./market-cards.js";
 import {
+  STAT_OUTPUT_TOOL_NAME,
+  createStatCardCollector,
+  parseStatTurnInput,
+  statPromptSection,
+  statTurnResult,
+  type StatCardCollector,
+  type StatTurnInput,
+  type StatTurnResult,
+} from "./stat-cards.js";
+import {
   SLIP_DECISION_CONTRACT,
   runSlipDecision,
   slipDecisionsEnabled,
@@ -1237,6 +1247,13 @@ interface ArtifactRun {
 interface MarketRun {
   input: MarketTurnInput;
   collector: MarketCardCollector;
+  /** The capability was refused by an explicit tool allowlist. */
+  denied: boolean;
+}
+
+interface StatRun {
+  input: StatTurnInput;
+  collector: StatCardCollector;
   /** The capability was refused by an explicit tool allowlist. */
   denied: boolean;
 }
@@ -2687,7 +2704,7 @@ export class sportsclawEngine {
     succeededToolResultsThisTurn?: Map<string, string>,
     queryProvenanceThisTurn?: Map<string, QueryProvenance>,
     /** Sees each successful registry result whole, with the time it was really fetched. A pure observer. */
-    observeToolResult?: (toolName: string, content: string, fetchedAtMs: number) => void,
+    observeToolResult?: (toolName: string, content: string, fetchedAtMs: number, args?: Record<string, unknown>) => void,
     /** Asks a person to approve a gated call while the run waits (chat listeners). */
     requestApproval?: RunOptions["requestApproval"],
   ): ToolSet {
@@ -2805,7 +2822,7 @@ export class sportsclawEngine {
 
           // Before any capping: the observer reads the result the tool really returned.
           try {
-            observeToolResult?.(spec.name, result.content, result.fetchedAt ?? Date.now());
+            observeToolResult?.(spec.name, result.content, result.fetchedAt ?? Date.now(), args);
           } catch {
             // An observer can never fail a tool call.
           }
@@ -5565,7 +5582,7 @@ export class sportsclawEngine {
   }
 
   private async runExclusiveTurn(userPrompt: string, options?: RunOptions): Promise<string> {
-    if (!options || (options.slip === undefined && options.artifact === undefined && options.market === undefined)) return this.runTurn(userPrompt, options);
+    if (!options || (options.slip === undefined && options.artifact === undefined && options.market === undefined && options.stat === undefined)) return this.runTurn(userPrompt, options);
 
     // Explicit market-card mode: validate before any model, tool or credential work.
     let market: MarketRun | undefined;
@@ -5574,6 +5591,15 @@ export class sportsclawEngine {
       const input = parseMarketTurnInput(options.market);
       if (!input) throw new Error("invalid market turn input");
       market = { input, collector: createMarketCardCollector(), denied: false };
+    }
+
+    // Explicit stat-chart mode: validate before any model, tool or credential work.
+    let stat: StatRun | undefined;
+    if (options.stat !== undefined) {
+      if (typeof options.onStatResult !== "function") throw new Error("stat mode requires an onStatResult observer");
+      const input = parseStatTurnInput(options.stat);
+      if (!input) throw new Error("invalid stat turn input");
+      stat = { input, collector: createStatCardCollector(), denied: false };
     }
 
     // Explicit artifact mode: validate before any model, tool or credential work.
@@ -5600,7 +5626,17 @@ export class sportsclawEngine {
     }
 
     // The slip decision and the artifact result are made inside runTurn, before persistence.
-    const text = await this.runTurn(userPrompt, options, slip, artifact, market);
+    const text = await this.runTurn(userPrompt, options, slip, artifact, market, stat);
+
+    if (stat) {
+      // Every game value is a copy of this run's own game-log results.
+      const result: StatTurnResult = statTurnResult(stat.input, stat.collector, stat.denied);
+      try {
+        options.onStatResult!(result);
+      } catch {
+        throw new Error("stat result observer failed");
+      }
+    }
 
     if (market) {
       // Cards are copies of this run's own tool results: nothing here is model-written data.
@@ -5676,7 +5712,7 @@ export class sportsclawEngine {
     artifact.result = { ...base, artifact: captured, reasonCode: null };
   }
 
-  private async runTurn(userPrompt: string, options?: RunOptions, slip?: SlipRun, artifact?: ArtifactRun, market?: MarketRun): Promise<string> {
+  private async runTurn(userPrompt: string, options?: RunOptions, slip?: SlipRun, artifact?: ArtifactRun, market?: MarketRun, stat?: StatRun): Promise<string> {
     if (options?.history !== undefined && options.historyMode !== "caller") {
       throw new Error("history is only accepted with historyMode caller");
     }
@@ -6122,7 +6158,12 @@ export class sportsclawEngine {
       options?.chatId,
       succeededToolResultsThisTurn,
       queryProvenanceThisTurn,
-      market ? (toolName, content, fetchedAtMs) => market.collector.record(toolName, content, fetchedAtMs) : undefined,
+      market || stat
+        ? (toolName, content, fetchedAtMs, args) => {
+            market?.collector.record(toolName, content, fetchedAtMs);
+            stat?.collector.record(toolName, content, fetchedAtMs, args);
+          }
+        : undefined,
       options?.requestApproval,
     );
     if ((options?.delegationDepth ?? 0) > 0) {
@@ -6156,6 +6197,14 @@ export class sportsclawEngine {
         market.denied = true;
       } else {
         tools[MARKET_OUTPUT_TOOL_NAME] = market.collector.tool;
+      }
+    }
+    if (stat) {
+      if (this.config.toolAllowlist && !this.config.toolAllowlist.includes(STAT_OUTPUT_TOOL_NAME)) {
+        stat.denied = true;
+      } else {
+        tools[STAT_OUTPUT_TOOL_NAME] = stat.collector.tool;
+        stat.collector.question(sanitizedPrompt);
       }
     }
     emitProgress?.({ type: "phase", label: "Routing to skills" });
@@ -6372,6 +6421,7 @@ export class sportsclawEngine {
     const slipSection = slip && !slip.denied ? slipPromptSection(slip.input.context) : "";
     const artifactSection = !artifact || artifact.denied ? "" : artifactPromptSection();
     const marketSection = !market || market.denied ? "" : marketPromptSection();
+    const statSection = !stat || stat.denied ? "" : statPromptSection();
 
     if (this.config.verbose && routing.decision) {
       const d = routing.decision;
@@ -6488,7 +6538,7 @@ export class sportsclawEngine {
         );
       }
       // Lanes are partial drafts that get synthesized: none offers the artifact tool.
-      const laneTools = Object.fromEntries(Object.entries(tools).filter(([name]) => name !== ARTIFACT_OUTPUT_TOOL_NAME && name !== MARKET_OUTPUT_TOOL_NAME));
+      const laneTools = Object.fromEntries(Object.entries(tools).filter(([name]) => name !== ARTIFACT_OUTPUT_TOOL_NAME && name !== MARKET_OUTPUT_TOOL_NAME && name !== STAT_OUTPUT_TOOL_NAME));
       const allToolNames = Object.keys(laneTools);
       const parallelMaxTurns = Math.max(5, Math.floor(this.config.maxTurns / 2));
       const providerOpts = buildProviderOptions(this.config.provider, this.config.thinkingBudget);
@@ -6506,7 +6556,7 @@ export class sportsclawEngine {
           ? (agentRoutedTools ?? routedTools)?.filter((name) => routedTools?.includes(name))
           : agentRoutedTools);
         const agentActiveTools = finalizeActiveTools({
-          routedActiveTools: laneRoutedTools?.filter((name) => name !== ARTIFACT_OUTPUT_TOOL_NAME && name !== MARKET_OUTPUT_TOOL_NAME),
+          routedActiveTools: laneRoutedTools?.filter((name) => name !== ARTIFACT_OUTPUT_TOOL_NAME && name !== MARKET_OUTPUT_TOOL_NAME && name !== STAT_OUTPUT_TOOL_NAME),
           isFollowUp,
           lowConfidence: !advisory && Boolean(
             routing.decision && routing.decision.confidence < this.config.clarifyThreshold
@@ -6764,7 +6814,7 @@ export class sportsclawEngine {
       // The market selector only names markets already fetched: not evidence either.
       // A web call refused before any request (the gate, the per-turn limits) contributed nothing.
       const dataSource = !toolCall.toolName.startsWith("update_") && web !== "not_run" &&
-        toolCall.toolName !== ARTIFACT_OUTPUT_TOOL_NAME && toolCall.toolName !== MARKET_OUTPUT_TOOL_NAME && toolCall.toolName !== SKILL_READ_TOOL;
+        toolCall.toolName !== ARTIFACT_OUTPUT_TOOL_NAME && toolCall.toolName !== MARKET_OUTPUT_TOOL_NAME && toolCall.toolName !== STAT_OUTPUT_TOOL_NAME && toolCall.toolName !== SKILL_READ_TOOL;
       if (dataSource && toolCall.input && typeof toolCall.input === "object") {
         externalCallSignatures.set(toolCall.toolCallId, buildToolCallSignature(toolCall.toolName, toolCall.input as Record<string, unknown>));
       }
@@ -6810,7 +6860,7 @@ export class sportsclawEngine {
           mediaToolNames: this._runMediaTools
             ? (activeTools ?? Object.keys(tools)).filter((name) => (MEDIA_TOOL_NAMES as readonly string[]).includes(name))
             : [],
-        }) + slipSection + artifactSection + marketSection),
+        }) + slipSection + artifactSection + marketSection + statSection),
         messages: withBrief(messagesOverride ?? this.messages),
         tools: callTools,
         ...(loopTools ? { activeTools: loopTools } : {}),
@@ -6861,6 +6911,7 @@ export class sportsclawEngine {
         // A retried call regenerates the answer: nothing from a failed attempt is kept.
         artifact?.collector.reset();
         market?.collector.reset();
+        stat?.collector.reset();
         textStream?.reset();
         result = await callLLM();
         textStream?.flush();
@@ -7190,7 +7241,7 @@ export class sportsclawEngine {
       const publicReads = this.publicDataMode()
         ? approvedPool.filter((name) =>
             mayRun(name) && !name.startsWith("mcp__") && this.registry.getSkillName(name) !== undefined &&
-            name !== ARTIFACT_OUTPUT_TOOL_NAME && name !== MARKET_OUTPUT_TOOL_NAME && name !== SLIP_OUTPUT_TOOL_NAME && name !== SKILL_READ_TOOL)
+            name !== ARTIFACT_OUTPUT_TOOL_NAME && name !== MARKET_OUTPUT_TOOL_NAME && name !== STAT_OUTPUT_TOOL_NAME && name !== SLIP_OUTPUT_TOOL_NAME && name !== SKILL_READ_TOOL)
         : [];
       if (publicReads.length > 0 && mayRun(QUERY_TOOL_RESULT_TOOL)) publicReads.push(QUERY_TOOL_RESULT_TOOL);
       const mainSteps = result.steps;
