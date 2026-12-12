@@ -274,23 +274,31 @@ function storeOversizedJson(store: ToolResultStore, toolName: string, content: s
   } catch {
     return undefined;
   }
-  if (!hasQueryableRows(value)) return undefined;
+  const arrays = findArrays(value);
+  const shape = arrays[0];
+  if (!shape?.rows) return undefined;
   const id = store.put(toolName, value, content.length);
   if (id === undefined) return undefined;
-  // Every fixture row, projected to its key fields, so the latest game is never cut off.
-  const shape = findArrays(value)[0];
-  const columns = new Set(shape?.columns ?? []);
-  if (shape && columns.has("start_time") && columns.has("status") &&
-      (columns.has("name") || columns.has("competitors"))) {
-    const fields = ["id", "event_id", "name", "short_name", "start_time", "date", "status", "status_detail",
-      "competition", "competitors", "home", "away", "scores"].filter((field) => columns.has(field));
-    // Reuse the bounded reader. Show every fixture, not a misleading first
-    // page; non-fixture metadata remains in the same authorized store.
-    const projected = queryToolResult(store, { result_id: id, path: shape.path, fields, limit: TOOL_RESULT_MAX_ROWS }, TOOL_OUTPUT_CHAR_CAP);
+  // Project every fetched row when it fits. Alphabetical Kalshi boards can
+  // hide the highest asks beyond the reader's default page of 20.
+  const columns = new Set(shape.columns);
+  const kalshi = toolName.startsWith("kalshi_") && columns.has("ticker") && columns.has("event_ticker") &&
+    columns.has("yes_ask_dollars") && !arrays.some((a) => a.path === "data.events" && a.rows > 1);
+  const fixture = columns.has("start_time") && columns.has("status") && (columns.has("name") || columns.has("competitors"));
+  if (kalshi || fixture) {
+    const fields = (kalshi
+      ? ["ticker", "event_ticker", "title", "yes_sub_title", "status", "yes_ask_dollars", "yes_bid_dollars", "last_price_dollars", "updated_time"]
+      : ["id", "event_id", "name", "short_name", "start_time", "date", "status", "status_detail",
+        "competition", "competitors", "home", "away", "scores"]).filter((field) => columns.has(field));
+    const projected = queryToolResult(store, {
+      result_id: id, path: shape.path, fields, limit: TOOL_RESULT_MAX_ROWS, sort_by: kalshi ? "yes_ask_dollars" : undefined,
+    }, TOOL_OUTPUT_CHAR_CAP);
     try {
       const rows = JSON.parse(projected) as { total_rows?: number; returned_rows?: number };
       if (rows.total_rows === shape.rows && rows.returned_rows === shape.rows) {
-        const view = `${TOOL_OUTPUT_TRUNCATED_MARKER}: field projection only; all ${shape.rows} fixture rows from ${shape.path} are retained. Other fields omitted. Full original: result_id "${id}" via ${QUERY_TOOL_RESULT_TOOL}.]\n${projected}`;
+        const scope = kalshi ? "fetched Kalshi market" : "fixture";
+        const order = kalshi ? " Highest YES ask first within this response only." : "";
+        const view = `${TOOL_OUTPUT_TRUNCATED_MARKER}: field projection only; all ${shape.rows} ${scope} rows from ${shape.path} are retained.${order} Other fields omitted. Full original: result_id "${id}" via ${QUERY_TOOL_RESULT_TOOL}.]\n${projected}`;
         if (view.length <= TOOL_OUTPUT_CHAR_CAP) return view;
       }
     } catch { /* A byte-limited projection retains the explicit overview below. */ }
