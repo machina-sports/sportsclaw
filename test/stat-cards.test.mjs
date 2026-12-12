@@ -269,6 +269,26 @@ describe("engine.run with stat", () => {
     assert.equal(results[0].cards[0].lineSource, "question");
   });
 
+  it("reserves one selector-only step for a chart after the last allowed read", async (t) => {
+    const old = process.env.SPORTSCLAW_FOLLOWUP_TOOL_BUDGET;
+    t.after(() => {
+      if (old === undefined) delete process.env.SPORTSCLAW_FOLLOWUP_TOOL_BUDGET;
+      else process.env.SPORTSCLAW_FOLLOWUP_TOOL_BUDGET = old;
+    });
+    process.env.SPORTSCLAW_FOLLOWUP_TOOL_BUDGET = "1";
+    const { model, chat } = scripted([
+      [toolCall("nba_get_player_game_log", { player_id: "1966" })],
+      [toolCall("cite_stat_trend", { charts: [{ player_id: "1966", player: "LeBron James", stats: ["points"], stat_label: "Points", line: 24.5 }] })],
+      [say(FINAL)],
+    ]);
+    const { text, results } = await runStat(newEngine(model));
+    assert.deepEqual(offeredNames(chat[1]), ["cite_stat_trend"]);
+    assert.notEqual(chat[1].toolChoice?.type, "none");
+    assert.equal(chat[2].toolChoice?.type, "none");
+    assert.equal(text, FINAL);
+    assert.deepEqual(results[0].cards[0].games.map((g) => g.value), [20, 30, 25, 18, 27]);
+  });
+
   it("is denied by an allowlist that omits it, and leaves a run without the envelope unchanged", async () => {
     const denied = scripted([[toolCall("nba_get_player_game_log", { player_id: "1966" })], [say(FINAL)]]);
     const { results } = await runStat(newEngine(denied.model, { toolAllowlist: ["nba_get_player_game_log"] }));

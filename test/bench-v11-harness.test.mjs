@@ -60,6 +60,7 @@ test("wrapUpStep: a note two steps before the limit, tools off on the last step,
   assert.equal(last.toolChoice, "none");
   assert.match(last.system, /last step and tools are off: answer now/);
   assert.equal(wrapUpStep(2, 3, "S"), undefined, "tiny budgets are left alone");
+  assert.equal(wrapUpStep(2, 3, "S", 0, { used: 1, max: 1 }).toolChoice, "none");
 });
 
 test("wrapUpStep: from the nudge step on, asks to batch the remaining calls; tools stay on", () => {
@@ -85,14 +86,14 @@ test("wrapUpStep: the tool budget warns near its end and turns tools off at it",
 });
 
 test("toolBudget: 16 for a first question, 10 for a follow-up, env overrides, 0 is off", async () => {
-  const { toolBudget, toolCallsSoFar } = await import("../dist/engine.js");
+  const { toolBudget } = await import("../dist/engine.js");
   assert.equal(toolBudget(false, {}), 16);
   assert.equal(toolBudget(true, {}), 10);
   assert.equal(toolBudget(false, { SPORTSCLAW_TOOL_BUDGET: "12" }), 12);
   assert.equal(toolBudget(true, { SPORTSCLAW_FOLLOWUP_TOOL_BUDGET: "0" }), 0);
   assert.equal(toolBudget(true, { SPORTSCLAW_FOLLOWUP_TOOL_BUDGET: "x" }), 10);
-  assert.equal(toolCallsSoFar([{ toolCalls: [1, 2] }, { toolCalls: [] }, {}, { toolCalls: [3] }]), 3);
-  assert.equal(toolCallsSoFar(undefined), 0);
+  assert.equal(toolBudget(false, { SPORTSCLAW_TOOL_BUDGET: "-1" }), 16);
+  assert.equal(toolBudget(false, { SPORTSCLAW_TOOL_BUDGET: "1.5" }), 16);
 });
 
 test("stepNudgeAt reads SPORTSCLAW_STEP_NUDGE_AT, default 8", async () => {
@@ -105,7 +106,7 @@ test("stepNudgeAt reads SPORTSCLAW_STEP_NUDGE_AT, default 8", async () => {
 
 test("the main loop passes prepareStep with wrapUpStep (source check)", () => {
   const source = readFileSync(new URL("../dist/engine.js", import.meta.url), "utf8");
-  assert.match(source, /prepareStep: \(\{ stepNumber, steps \}\) => wrapUpStep\(stepNumber, this\.config\.maxTurns, mainSystem, stepNudgeAt\(\), \{\s*used: toolCallsSoFar\(steps\),\s*max: mainToolBudget,/);
+  assert.match(source, /prepareStep: \(\{ stepNumber \}\) => \{[\s\S]*?return wrapUpStep\(stepNumber, this\.config\.maxTurns, mainSystem, stepNudgeAt\(\), budget\)/);
 });
 
 function verifier(replies) {

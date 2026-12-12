@@ -472,6 +472,20 @@ test('parallel agents cannot execute another sport restored only by history', ()
   assert.deepEqual(result,{executed:['nba_get_scores']});
 });
 
+test('parallel agents share a single tool budget', () => {
+  const result = runIsolated('jev-pool-parallel-budget-', `
+    process.env.SPORTSCLAW_TOOL_BUDGET = '1';
+    const {createAgent} = await import(${JSON.stringify(new URL('../dist/agents.js', import.meta.url).href)});
+    await createAgent({id:'nba-one',name:'NBA one',body:'NBA only',skills:['nba']});
+    await createAgent({id:'nba-two',name:'NBA two',body:'NBA only',skills:['nba']});
+    const {engine,counts}=harness({routing:{disposition:'select',required:['c0']},reply:'NBA_REPLY',attemptTools:['nba_get_scores'],parallelAgents:true,verdict:VERDICT_OK});
+    await engine.run('Who won in the NBA?');
+    assert.equal(engine.lastRunTrace.parallelAgents,true);
+    console.log(JSON.stringify(counts.executed));
+  `);
+  assert.deepEqual(result,['nba_get_scores']);
+});
+
 test('a configured public pool fails closed when no SDK schemas are installed', () => {
   const result = runIsolated('jev-pool-no-schemas-', `
     for(const dataPolicy of ['cloud_allowed','local_only']){

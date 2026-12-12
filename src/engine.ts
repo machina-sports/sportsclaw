@@ -366,6 +366,7 @@ const CORRECTION_READ_STEPS = 3;
  */
 interface CorrectionReads {
   tools: ToolSet;
+  atBudget: () => boolean;
   onToolCallFinish: (event: ToolFinishEvent) => void;
   refresh: (steps: unknown[], draft: string) => {
     toolOutputs: Array<{ toolName: string; output: string; truncated?: boolean; sourceToolNames?: string[] }>;
@@ -561,7 +562,8 @@ export const DEFAULT_FOLLOWUP_TOOL_BUDGET = 10;
  * step can hold many calls, so it never stopped the slow tail: "why" follow-ups
  * ran 18+ calls and odds questions 14, each a few seconds, past the 18 s target.
  * Follow-ups get the tighter budget: the previous answer already holds most
- * of the data. 0 turns a budget off.
+ * of the data. Ayo's output selectors and deferred memory writes are
+ * separate from this budget. 0 turns a budget off.
  */
 export function toolBudget(isFollowUp: boolean, env: NodeJS.ProcessEnv = process.env): number {
   const name = isFollowUp ? "SPORTSCLAW_FOLLOWUP_TOOL_BUDGET" : "SPORTSCLAW_TOOL_BUDGET";
@@ -569,12 +571,7 @@ export function toolBudget(isFollowUp: boolean, env: NodeJS.ProcessEnv = process
   const raw = env[name]?.trim();
   if (!raw) return fallback;
   const value = Number(raw);
-  return Number.isInteger(value) && value >= 0 ? value : fallback;
-}
-
-/** Tool calls made so far in this answer's loop. */
-export function toolCallsSoFar(steps: ReadonlyArray<{ toolCalls?: ReadonlyArray<unknown> }> | undefined): number {
-  return (steps ?? []).reduce((sum, step) => sum + (step.toolCalls?.length ?? 0), 0);
+  return Number.isSafeInteger(value) && value >= 0 ? value : fallback;
 }
 
 /**
@@ -593,7 +590,8 @@ export function wrapUpStep(
   nudgeAt: number = stepNudgeAt(),
   budget?: { used: number; max: number },
 ): { system: string; toolChoice?: "none" } | undefined {
-  if (maxTurns < 4) return undefined;
+  // Tiny runs skip the step nudges, but never reopen an exhausted budget.
+  if (maxTurns < 4 && !(budget && budget.max > 0 && budget.used >= budget.max)) return undefined;
   if (budget && budget.max > 0 && stepNumber < maxTurns - 1) {
     if (budget.used >= budget.max) {
       return {
@@ -2676,7 +2674,7 @@ export class sportsclawEngine {
               stopWhen: stepCountIs(CORRECTION_READ_STEPS),
               // The last step answers with tools off.
               prepareStep: ({ stepNumber }: { stepNumber: number }) =>
-                stepNumber >= CORRECTION_READ_STEPS - 1 ? { activeTools: [], toolChoice: "none" as const } : undefined,
+                stepNumber >= CORRECTION_READ_STEPS - 1 || reads.atBudget() ? { activeTools: [], toolChoice: "none" as const } : undefined,
               experimental_onToolCallFinish: reads.onToolCallFinish,
             }
           : {}),
@@ -6243,6 +6241,7 @@ export class sportsclawEngine {
         tools[ARTIFACT_OUTPUT_TOOL_NAME] = artifact.collector.tool;
       }
     }
+    const selectors: string[] = [];
     // Same rule for the market-card selector: opted-in runs only, and an
     // explicit allowlist that omits it denies it.
     if (market) {
@@ -6250,10 +6249,14 @@ export class sportsclawEngine {
         market.denied = true;
       } else {
         tools[MARKET_OUTPUT_TOOL_NAME] = market.collector.tool;
+        selectors.push(MARKET_OUTPUT_TOOL_NAME);
         // The combo explainer rides on the same opt-in, only for a caller that asked for it.
         if (market.input.combo) {
           if (this.config.toolAllowlist && !this.config.toolAllowlist.includes(COMBO_OUTPUT_TOOL_NAME)) market.comboDenied = true;
-          else tools[COMBO_OUTPUT_TOOL_NAME] = market.collector.comboTool;
+          else {
+            tools[COMBO_OUTPUT_TOOL_NAME] = market.collector.comboTool;
+            selectors.push(COMBO_OUTPUT_TOOL_NAME);
+          }
         }
       }
     }
@@ -6262,6 +6265,7 @@ export class sportsclawEngine {
         stat.denied = true;
       } else {
         tools[STAT_OUTPUT_TOOL_NAME] = stat.collector.tool;
+        selectors.push(STAT_OUTPUT_TOOL_NAME);
         stat.collector.question(sanitizedPrompt);
       }
     }
@@ -6522,6 +6526,13 @@ export class sportsclawEngine {
       .filter((s) => s.trim().length > 0)
       .join(" | ") || undefined;
 
+    // A new question identified by triage gets the first-question budget, even in a thread.
+    const freshTurnNote = await newQuestionNote(this.turnTriageMode, triagePending, isFollowUp);
+    const budget = { used: 0, max: toolBudget(isFollowUp && !freshTurnNote) };
+    const atBudget = () => budget.max > 0 && budget.used >= budget.max;
+    const budgetExceeded = new Error("Tool budget reached. Answer from the results already available.");
+    let selectionStep: "ready" | "active" | "done" = "ready";
+
     // Tools that may actually execute this run. no_tools keeps only the pure
     // output executors; an advisory shortlist keeps only its own (already
     // allowed) tools, so a history-widened definition restores no executor.
@@ -6551,8 +6562,26 @@ export class sportsclawEngine {
             execute(input, { ...toolOptions, experimental_context: { [READER_AUTHORITY]: authority } })) as ToolExecute,
         } as ToolSet[string];
       }
+      // Reserve before dispatch: one SDK step can invoke many tools concurrently.
+      // Retries, agent lanes and correction reads share this answer's counter.
+      if (budget.max > 0) {
+        for (const [name, definition] of Object.entries(out)) {
+          const run = definition.execute;
+          if (!run || MEMORY_WRITE_TOOLS.has(name)) continue;
+          const selector = selectors.includes(name);
+          out[name] = {
+            ...definition,
+            execute: ((input, options) => {
+              if (atBudget() && !(selector && selectionStep === "active")) throw budgetExceeded;
+              if (!selector) budget.used++;
+              return run.call(definition, input, options);
+            }) as ToolExecute,
+          } as ToolSet[string];
+        }
+      }
       return out;
     };
+    const callTools = withExecutors(tools);
 
     // --- Exact single-league scoreboard lookup (public-data mode only) ---
     // After every authority, routing, allowlist and agent gate: one approved,
@@ -6560,7 +6589,7 @@ export class sportsclawEngine {
     // read or payload it cannot fully validate continues on the normal path.
     const fast = this.publicDataMode() && !noTools && !explicitAgents && !options?.images?.length &&
       !slip?.input.context
-      ? await this.fastScoreboardLookup(sanitizedPrompt, tools, executable, activeTools, selectedSkills, options?.abortSignal, emitProgress)
+      ? await this.fastScoreboardLookup(sanitizedPrompt, callTools, executable, activeTools, selectedSkills, options?.abortSignal, emitProgress)
       : undefined;
     if (fast) {
       recordToolCall({ toolName: fast.toolName, success: true, latencyMs: fast.latencyMs });
@@ -6649,6 +6678,7 @@ export class sportsclawEngine {
           ...(agentActiveTools !== undefined ? { activeTools: agentActiveTools } : {}),
           abortSignal: options?.abortSignal,
           stopWhen: stepCountIs(parallelMaxTurns),
+          prepareStep: () => atBudget() ? { toolChoice: "none" } : undefined,
           maxOutputTokens: budgets.main,
           ...(providerOpts ? { providerOptions: providerOpts } : {}),
           experimental_onToolCallFinish: (event) => {
@@ -6667,6 +6697,8 @@ export class sportsclawEngine {
               ...toolFinishDetails(event),
               ...(refusal !== undefined ? { error: refusal } : {}),
             });
+            // A budget refusal made no request and contributed no evidence.
+            if (event.error === budgetExceeded) return;
             // Track tool call analytics
             if (!toolCall.toolName.startsWith("update_") && !toolCall.toolName.startsWith("get_agent")) {
               recordToolCall({ toolName: toolCall.toolName, success, latencyMs: durationMs ?? 0 });
@@ -6813,8 +6845,6 @@ export class sportsclawEngine {
       return responseText;
     }
 
-    // Executors per `executable` above; `tools` and config are untouched for later turns.
-    const callTools: ToolSet = withExecutors(tools);
     // Memory is written after the answer is out (below), so the answer loop never waits on it.
     const memoryAfterAnswer = !!memory && Object.keys(tools).some((name) => MEMORY_WRITE_TOOLS.has(name));
     const loopTools = memoryAfterAnswer ? answerLoopTools(activeTools, Object.keys(tools)) : activeTools;
@@ -6854,6 +6884,8 @@ export class sportsclawEngine {
         ...(refusal !== undefined ? { error: refusal } : {}),
       });
 
+      // A budget refusal made no request and contributed no evidence.
+      if (event.error === budgetExceeded) return;
       // Analytics: record tool call metrics (skip internal tools)
       if (!toolCall.toolName.startsWith("update_") && !toolCall.toolName.startsWith("get_agent")) {
         recordToolCall({
@@ -6895,14 +6927,13 @@ export class sportsclawEngine {
     if (mainThinkingBudget !== this.config.thinkingBudget) {
       console.error(`[sportsclaw] turn_lane ${JSON.stringify({ lane: "quick", thinkingBudget: mainThinkingBudget })}`);
     }
-    // A turn with history that does not depend on it: keep it from inheriting the earlier topic and language.
-    const freshTurnNote = await newQuestionNote(this.turnTriageMode, triagePending, isFollowUp);
     if (freshTurnNote) console.error(`[sportsclaw] turn_lane ${JSON.stringify({ lane: "new_question" })}`);
     const answerSystemPrompt = freshTurnNote
       ? (options?.systemPrompt ? `${options.systemPrompt}\n\n${freshTurnNote}` : freshTurnNote)
       : options?.systemPrompt;
-    // A new question asked in a thread gets the first-question budget.
-    const mainToolBudget = toolBudget(isFollowUp && !freshTurnNote);
+    // Ayo selectors only package data already fetched. Never restore an executor
+    // removed by the caller, routing, or this turn's restrictions.
+    const outputTools = selectors.filter((name) => callTools[name]?.execute && (!loopTools || loopTools.includes(name)));
     const callLLM = (messagesOverride?: Message[]) =>
       mainCall({ purpose: "chat" }, {
         model: this.mainModel,
@@ -6930,11 +6961,19 @@ export class sportsclawEngine {
         ...(toolChoice ? { toolChoice } : {}),
         abortSignal: options?.abortSignal,
         stopWhen: stepCountIs(this.config.maxTurns),
-        prepareStep: ({ stepNumber, steps }) =>
-          wrapUpStep(stepNumber, this.config.maxTurns, mainSystem, stepNudgeAt(), {
-            used: toolCallsSoFar(steps),
-            max: mainToolBudget,
-          }),
+        prepareStep: ({ stepNumber }) => {
+          if (atBudget()) {
+            if (selectionStep === "ready" && outputTools.length && stepNumber < this.config.maxTurns - 1) {
+              selectionStep = "active";
+              return {
+                activeTools: outputTools,
+                system: mainSystem + "\n\nData calls are finished. Select any relevant cards from the results now, then answer.",
+              };
+            }
+            selectionStep = "done";
+          }
+          return wrapUpStep(stepNumber, this.config.maxTurns, mainSystem, stepNudgeAt(), budget);
+        },
         maxOutputTokens: budgets.main,
         ...(() => {
           const opts = buildProviderOptions(this.config.provider, mainThinkingBudget);
@@ -7025,7 +7064,7 @@ export class sportsclawEngine {
     // Recovery pass: some providers occasionally return empty final text
     // even when the request is valid. Run one constrained retry with an
     // explicit directive to produce a concrete answer.
-    // Not on no_tools: its recovery instruction invites tool calls.
+    // Not on no_tools: its recovery instruction can invite tool calls.
     // Not when a valid artifact was submitted: that is already a complete answer.
     if (!noTools && !result.text?.trim() && !this.hasAnyStepText(result.steps) && !artifact?.collector.finish()) {
       // A discarded or failed recovery must leave the collector as the selected attempt left it.
@@ -7037,7 +7076,7 @@ export class sportsclawEngine {
           role: "user",
           content:
             "Recovery instruction: the previous turn returned no final text. " +
-            "Answer the user's request now with concrete data. If tools are needed, call them. " +
+            (atBudget() ? "Answer now using the available results. " : "Answer the user's request now with concrete data. If tools are needed, call them. ") +
             "Do not return an empty response.",
         },
       ];
@@ -7305,7 +7344,7 @@ export class sportsclawEngine {
       const mayRun = (name: string): boolean =>
         offeredNow.has(name) && executable?.has(name) === true &&
         typeof (callTools[name] as { execute?: unknown } | undefined)?.execute === "function";
-      const publicReads = this.publicDataMode()
+      const publicReads = this.publicDataMode() && !atBudget()
         ? approvedPool.filter((name) =>
             mayRun(name) && !name.startsWith("mcp__") && this.registry.getSkillName(name) !== undefined &&
             name !== ARTIFACT_OUTPUT_TOOL_NAME && name !== MARKET_OUTPUT_TOOL_NAME && name !== COMBO_OUTPUT_TOOL_NAME && name !== STAT_OUTPUT_TOOL_NAME && name !== SLIP_OUTPUT_TOOL_NAME && name !== SKILL_READ_TOOL)
@@ -7315,6 +7354,7 @@ export class sportsclawEngine {
       const correctionReads: CorrectionReads | undefined = publicReads.length > 0
         ? {
             tools: Object.fromEntries(publicReads.map((name) => [name, callTools[name]])),
+            atBudget,
             onToolCallFinish: trackToolFinish,
             refresh: (steps, draft) => {
               const { netFailures: failures, verificationContext: context } = failureEvidence();

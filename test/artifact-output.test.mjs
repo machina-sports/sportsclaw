@@ -46,26 +46,6 @@ import { MockLanguageModelV3 } from "ai/test";
 
 globalThis.AI_SDK_LOG_WARNINGS = false;
 
-describe("actual corrected-output formats", () => {
-  const doc = '<!doctype html><html><head><title>Report</title></head><body><h1>Verified board</h1><p>Home 10–9 Away</p></body></html>';
-  it("treats a single complete HTML fence as a document candidate, not source code to display", async () => {
-    const { renderRepairedReport } = await import("../dist/artifact-output.js");
-    const result = renderRepairedReport('```html\n' + doc + '\n```');
-    assert.equal(result?.html, doc);
-    assert.ok(!result.html.includes('language-html'));
-  });
-  it("preserves a complete bare HTML correction for the exact-document recheck", async () => {
-    const { renderRepairedReport } = await import("../dist/artifact-output.js");
-    assert.equal(renderRepairedReport(doc)?.html, doc);
-  });
-  it("does not extract an HTML fragment out of a mixed correction and discard its other claims", async () => {
-    const { renderRepairedReport } = await import("../dist/artifact-output.js");
-    const result = renderRepairedReport('Additional claim requiring verification.\n```html\n' + doc + '\n```');
-    assert.notEqual(result?.html, doc);
-    assert.ok(result.html.includes('Additional claim requiring verification.'));
-  });
-});
-
 const home = mkdtempSync(join(tmpdir(), "sportsclaw-artifact-"));
 const ENV_KEYS = [
   "HOME", "USERPROFILE", "sportsclaw_SCHEMA_DIR", "SPORTSCLAW_SCHEMA_DIR", "SPORTSCLAW_SESSION_DIR",
@@ -102,6 +82,27 @@ after(() => {
   }
   rmSync(home, { recursive: true, force: true });
   assert.equal(escapedFetches, 0, "no network");
+});
+
+// Register suites after the awaited imports so the isolation hooks cover every engine run.
+describe("actual corrected-output formats", () => {
+  const doc = '<!doctype html><html><head><title>Report</title></head><body><h1>Verified board</h1><p>Home 10–9 Away</p></body></html>';
+  it("treats a single complete HTML fence as a document candidate, not source code to display", async () => {
+    const { renderRepairedReport } = await import("../dist/artifact-output.js");
+    const result = renderRepairedReport('```html\n' + doc + '\n```');
+    assert.equal(result?.html, doc);
+    assert.ok(!result.html.includes('language-html'));
+  });
+  it("preserves a complete bare HTML correction for the exact-document recheck", async () => {
+    const { renderRepairedReport } = await import("../dist/artifact-output.js");
+    assert.equal(renderRepairedReport(doc)?.html, doc);
+  });
+  it("does not extract an HTML fragment out of a mixed correction and discard its other claims", async () => {
+    const { renderRepairedReport } = await import("../dist/artifact-output.js");
+    const result = renderRepairedReport('Additional claim requiring verification.\n```html\n' + doc + '\n```');
+    assert.notEqual(result?.html, doc);
+    assert.ok(result.html.includes('Additional claim requiring verification.'));
+  });
 });
 
 // ---------------------------------------------------------------------------

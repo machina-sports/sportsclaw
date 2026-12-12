@@ -99,20 +99,28 @@ describe("empty final reply", () => {
 });
 
 describe("tool budget", () => {
-  it("a model that keeps calling tools is stopped at the budget and answers", async () => {
-    process.env.SPORTSCLAW_TOOL_BUDGET = "5";
-    let seq = 0;
-    let executed = 0;
-    const { engine, model } = makeEngine();
+  async function runBudget(t, { limit, batch, maxTurns = 25, empty = false, ignore = false, overflow = false }) {
+    const old = process.env.SPORTSCLAW_TOOL_BUDGET;
+    t.after(() => {
+      if (old === undefined) delete process.env.SPORTSCLAW_TOOL_BUDGET;
+      else process.env.SPORTSCLAW_TOOL_BUDGET = old;
+    });
+    process.env.SPORTSCLAW_TOOL_BUDGET = String(limit);
+    let seq = 0, executed = 0, stops = 0;
+    const { engine } = makeEngine();
+    engine.config.maxTurns = maxTurns;
     engine.mainModel = new MockLanguageModelV3({
       doGenerate: async (call) => {
         if (isVerdictCall(call)) return generated([{ type: "text", text: JSON.stringify({ isValid: true, discrepancies: [] }) }]);
-        if (call.toolChoice?.type === "none" || (call.tools ?? []).length === 0) return generated([{ type: "text", text: ANSWER.join("") }]);
-        // Two calls a step, forever.
-        return generated([
-          { type: "tool-call", toolCallId: `call_${++seq}`, toolName: "nba_get_scoreboard", input: "{}" },
-          { type: "tool-call", toolCallId: `call_${++seq}`, toolName: "nba_get_scoreboard", input: "{}" },
-        ]);
+        if (call.toolChoice?.type === "none" || !call.tools?.length) {
+          stops++;
+          if (overflow && stops === 1) throw new Error("Token limit exceeded");
+          if (empty && stops === 1) return generated([]);
+          if (!ignore || stops > 1) return generated([{ type: "text", text: ANSWER.join("") }]);
+        }
+        return generated(Array.from({ length: batch }, () => ({
+          type: "tool-call", toolCallId: "call_" + ++seq, toolName: "nba_get_scoreboard", input: "{}",
+        })));
       },
     });
     engine.buildTools = () => ({
@@ -122,15 +130,17 @@ describe("tool budget", () => {
         execute: async () => (executed++, SCORES),
       }),
     });
-    try {
-      const text = await engine.run("Who won Heat at Lakers?", caller);
-      assert.equal(text, "Lakers beat the Heat 138-117.");
-      assert.equal(executed, 6, "3 steps of 2 calls, then tools off");
-    } finally {
-      delete process.env.SPORTSCLAW_TOOL_BUDGET;
-    }
-    void model;
-  });
+    const text = await engine.run("Who won Heat at Lakers?", caller);
+    assert.equal(text, ANSWER.join(""));
+    assert.equal(executed, limit);
+    assert.equal(stops, empty || ignore || overflow ? 2 : 1);
+  }
+
+  it("caps parallel calls even mid-batch", (t) => runBudget(t, { limit: 5, batch: 2 }));
+  it("caps the very first batch even on short runs", (t) => runBudget(t, { limit: 1, batch: 20, maxTurns: 3 }));
+  it("keeps tools off across empty-reply recovery", (t) => runBudget(t, { limit: 1, batch: 1, empty: true }));
+  it("keeps the same cap after a token overflow retry", (t) => runBudget(t, { limit: 1, batch: 1, overflow: true }));
+  it("blocks extra executions if the model ignores toolChoice", (t) => runBudget(t, { limit: 1, batch: 1, ignore: true }));
 });
 
 describe("withoutUnansweredToolCalls", () => {

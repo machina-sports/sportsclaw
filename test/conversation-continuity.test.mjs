@@ -669,6 +669,20 @@ describe("public-data correction refreshes the retained board through approved r
     });
   }
 
+  it("shares the follow-up budget with the correction's parallel public reads", async (t) => {
+    const old = process.env.SPORTSCLAW_FOLLOWUP_TOOL_BUDGET;
+    t.after(() => {
+      if (old === undefined) delete process.env.SPORTSCLAW_FOLLOWUP_TOOL_BUDGET;
+      else process.env.SPORTSCLAW_FOLLOWUP_TOOL_BUDGET = old;
+    });
+    process.env.SPORTSCLAW_FOLLOWUP_TOOL_BUDGET = "2";
+    const { engine, state } = makePublicEngine({ greedy: true });
+    assert.equal(await run(engine), FRESH_PICK);
+    assert.equal(state.executed.length, 2);
+    assert.equal(correctionReads(state).length, 1);
+    assert.deepEqual(state.corrections[1].offered, []);
+  });
+
   it("an already supported draft is not corrected", async () => {
     const { engine, state } = makePublicEngine({ mainReads: ["nba_get_scoreboard", "polymarket_get_sports_events"] });
     const answer = await run(engine);
