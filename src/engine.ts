@@ -366,7 +366,7 @@ const CORRECTION_READ_STEPS = 3;
  */
 interface CorrectionReads {
   tools: ToolSet;
-  atBudget: () => boolean;
+  beginToolStep: () => boolean;
   onToolCallFinish: (event: ToolFinishEvent) => void;
   refresh: (steps: unknown[], draft: string) => {
     toolOutputs: Array<{ toolName: string; output: string; truncated?: boolean; sourceToolNames?: string[] }>;
@@ -2674,7 +2674,7 @@ export class sportsclawEngine {
               stopWhen: stepCountIs(CORRECTION_READ_STEPS),
               // The last step answers with tools off.
               prepareStep: ({ stepNumber }: { stepNumber: number }) =>
-                stepNumber >= CORRECTION_READ_STEPS - 1 || reads.atBudget() ? { activeTools: [], toolChoice: "none" as const } : undefined,
+                stepNumber >= CORRECTION_READ_STEPS - 1 || reads.beginToolStep() ? { activeTools: [], toolChoice: "none" as const } : undefined,
               experimental_onToolCallFinish: reads.onToolCallFinish,
             }
           : {}),
@@ -6532,7 +6532,12 @@ export class sportsclawEngine {
     const atBudget = () => budget.max > 0 && budget.used >= budget.max;
     const budgetExceeded = new Error("Tool budget reached. Answer from the results already available.");
     let selectionStep: "ready" | "active" | "done" = "ready";
-    let budgetLogged = false;
+    // Total model steps begun across lanes, retries and correction reads. A direct lookup is step 0.
+    let budgetStep = 0;
+    const beginToolStep = () => {
+      budgetStep++;
+      return atBudget();
+    };
 
     // Tools that may actually execute this run. no_tools keeps only the pure
     // output executors; an advisory shortlist keeps only its own (already
@@ -6574,7 +6579,11 @@ export class sportsclawEngine {
             ...definition,
             execute: ((input, options) => {
               if (atBudget() && !(selector && selectionStep === "active")) throw budgetExceeded;
-              if (!selector) budget.used++;
+              if (!selector && ++budget.used === budget.max) {
+                // Count at reservation: some answers finish without another model step.
+                console.error(`[sportsclaw] tool_budget ${JSON.stringify({ used: budget.used, max: budget.max, step: budgetStep, followUp: isFollowUp && !freshTurnNote })}`);
+                emitProgress?.({ type: "tool_budget" });
+              }
               return run.call(definition, input, options);
             }) as ToolExecute,
           } as ToolSet[string];
@@ -6679,7 +6688,7 @@ export class sportsclawEngine {
           ...(agentActiveTools !== undefined ? { activeTools: agentActiveTools } : {}),
           abortSignal: options?.abortSignal,
           stopWhen: stepCountIs(parallelMaxTurns),
-          prepareStep: () => atBudget() ? { toolChoice: "none" } : undefined,
+          prepareStep: () => beginToolStep() ? { toolChoice: "none" } : undefined,
           maxOutputTokens: budgets.main,
           ...(providerOpts ? { providerOptions: providerOpts } : {}),
           experimental_onToolCallFinish: (event) => {
@@ -6963,12 +6972,7 @@ export class sportsclawEngine {
         abortSignal: options?.abortSignal,
         stopWhen: stepCountIs(this.config.maxTurns),
         prepareStep: ({ stepNumber }) => {
-          if (atBudget() && !budgetLogged) {
-            // One line per answer that hits the budget, so benchmarks can count them.
-            budgetLogged = true;
-            console.error(`[sportsclaw] tool_budget ${JSON.stringify({ used: budget.used, max: budget.max, step: stepNumber, followUp: isFollowUp && !freshTurnNote })}`);
-          }
-          if (atBudget()) {
+          if (beginToolStep()) {
             if (selectionStep === "ready" && outputTools.length && stepNumber < this.config.maxTurns - 1) {
               selectionStep = "active";
               return {
@@ -7360,7 +7364,7 @@ export class sportsclawEngine {
       const correctionReads: CorrectionReads | undefined = publicReads.length > 0
         ? {
             tools: Object.fromEntries(publicReads.map((name) => [name, callTools[name]])),
-            atBudget,
+            beginToolStep,
             onToolCallFinish: trackToolFinish,
             refresh: (steps, draft) => {
               const { netFailures: failures, verificationContext: context } = failureEvidence();

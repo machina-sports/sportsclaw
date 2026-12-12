@@ -130,23 +130,15 @@ describe("tool budget", () => {
         execute: async () => (executed++, SCORES),
       }),
     });
-    const logged = [];
-    const consoleError = console.error;
-    console.error = (...args) => {
-      const line = args.join(" ");
-      if (line.includes("tool_budget")) logged.push(line);
-      else consoleError(...args);
-    };
-    let text;
-    try {
-      text = await engine.run("Who won Heat at Lakers?", caller);
-    } finally {
-      console.error = consoleError;
-    }
+    const errors = t.mock.method(console, "error", () => {});
+    const progress = [];
+    const text = await engine.run("Who won Heat at Lakers?", { ...caller, onProgress: event => progress.push(event) });
+    const logged = errors.mock.calls.map(({ arguments: [line] }) => line).filter(line => line.startsWith("[sportsclaw] tool_budget "));
     assert.equal(text, ANSWER.join(""));
     assert.equal(executed, limit);
     assert.equal(logged.length, 1, "one tool_budget line per answer");
     assert.match(logged[0], new RegExp(`"used":${limit},"max":${limit}`));
+    assert.deepEqual(progress.filter(event => event.type === "tool_budget"), [{ type: "tool_budget" }]);
     assert.equal(stops, empty || ignore || overflow ? 2 : 1);
   }
 

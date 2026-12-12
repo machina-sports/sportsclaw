@@ -677,10 +677,14 @@ describe("public-data correction refreshes the retained board through approved r
     });
     process.env.SPORTSCLAW_FOLLOWUP_TOOL_BUDGET = "2";
     const { engine, state } = makePublicEngine({ greedy: true });
+    const errors = t.mock.method(console, "error", () => {});
     assert.equal(await run(engine), FRESH_PICK);
     assert.equal(state.executed.length, 2);
     assert.equal(correctionReads(state).length, 1);
     assert.deepEqual(state.corrections[1].offered, []);
+    const hits = errors.mock.calls.map(({ arguments: [line] }) => line).filter(line => line.startsWith("[sportsclaw] tool_budget "));
+    assert.equal(hits.length, 1);
+    assert.match(hits[0], /"used":2,"max":2,"step":\d+,"followUp":true/);
   });
 
   it("an already supported draft is not corrected", async () => {
