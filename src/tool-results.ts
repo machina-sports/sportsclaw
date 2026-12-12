@@ -267,6 +267,28 @@ function reportedScope(value: unknown): Record<string, unknown> {
   return scope;
 }
 
+// A team's array index changes with home/away order. Expose a stable read
+// of the original athlete rows only for unambiguous single-table box scores.
+const TEAM_PATH_PREFIX = "data.boxscore.team=";
+const BOX_SCORE_ID = /^[1-9]\d{0,17}$/;
+
+function teamPlayerTables(value: unknown) {
+  if (!isPlainObject(value) || !isPlainObject(value.data)) return [];
+  const { game_info, boxscore } = value.data;
+  if (!isPlainObject(game_info) || typeof game_info.id !== "string" || !BOX_SCORE_ID.test(game_info.id) ||
+      !Array.isArray(boxscore) || boxscore.length !== 2) return [];
+  const tables = [];
+  for (const side of boxscore) {
+    if (!isPlainObject(side) || !isPlainObject(side.team) || !Array.isArray(side.statistics)) return [];
+    const { id, name } = side.team;
+    const [group] = side.statistics;
+    if (typeof id !== "string" || !BOX_SCORE_ID.test(id) || typeof name !== "string" || !name.trim() || name.length > 100 ||
+        side.statistics.length !== 1 || !isPlainObject(group) || !Array.isArray(group.athletes) || !group.athletes.length) return [];
+    tables.push({ team: name.trim(), path: `${TEAM_PATH_PREFIX}${id}.statistics.0.athletes`, game: game_info.id, rows: group.athletes });
+  }
+  return tables[0].path === tables[1].path || tables[0].team.toLowerCase() === tables[1].team.toLowerCase() ? [] : tables;
+}
+
 /** Display form of a path ("" is the root). */
 function showPath(path: string): string {
   return path === "" ? "$" : path;
@@ -294,8 +316,10 @@ export function buildResultOverview(resultId: string, value: unknown, totalChars
     // so "last game" and "next game" need no walk back through other tools.
     ...(nearest ? { rows_nearest_now: nearest.map((i) => previewRow(largestRows[i], joinPath(largest.path, i))) } : {}),
   };
+  const teams = teamPlayerTables(value);
   const overview = {
     result_id: resultId,
+    ...(teams.length ? { game_id: teams[0].game, team_player_paths: teams.map(({ team, path }) => ({ team, path })) } : {}),
     total_chars: totalChars,
     ...(markets
       ? { market_coverage: { shown_rows: firstRows.length, total_rows: largest.rows, absence_claims_supported: false, source_scope: reportedScope(value) } }
@@ -316,21 +340,23 @@ export function buildResultOverview(resultId: string, value: unknown, totalChars
   return JSON.stringify(overview);
 }
 
-/** Fixture rows (start_time or date) around now: the last 3 started and the next 2, by index. */
+/** Keep the last five finals as well as games around now, even during a live game. */
 export function nearestFixtureRows(rows: unknown[], now = Date.now()): number[] | undefined {
   if (rows.length <= PREVIEW_ROWS) return undefined;
-  const timed: Array<{ i: number; t: number }> = [];
+  const timed: Array<{ i: number; t: number; final: boolean }> = [];
   rows.forEach((row, i) => {
     if (!isPlainObject(row)) return;
     const raw = row.start_time ?? row.date;
     const t = typeof raw === "string" ? Date.parse(raw) : NaN;
-    if (!Number.isNaN(t)) timed.push({ i, t });
+    if (!Number.isNaN(t)) timed.push({ i, t, final: row.status === "closed" || row.status === "final" });
   });
   if (timed.length < rows.length / 2) return undefined;
   timed.sort((a, b) => a.t - b.t);
   const split = timed.findIndex((r) => r.t > now);
   const cut = split === -1 ? timed.length : split;
-  const picked = [...timed.slice(Math.max(0, cut - 3), cut), ...timed.slice(cut, cut + 2)].map((r) => r.i);
+  const finals = timed.slice(0, cut).filter((r) => r.final).slice(-PREVIEW_ROWS);
+  const near = timed.slice(Math.max(0, cut - 3), cut + 2);
+  const picked = [...new Set([...finals, ...near])].sort((a, b) => a.t - b.t).map((r) => r.i);
   return picked.length > 0 ? picked : undefined;
 }
 
@@ -572,15 +598,28 @@ export function queryToolResult(store: ToolResultStore, query: ToolResultQuery, 
   const explicit = typeof query.path === "string" && query.path !== "" ? (query.path === "$" ? "" : query.path.replace(/^\$\./, "")) : undefined;
   const rows: unknown[] = [];
   let path = explicit ?? "";
+  let team: string | undefined;
+  const games = new Set<string>();
   for (const stored of storedAll) {
-    const arrays = findArrays(stored.value).filter((a) => a.rows > 0);
     let own = explicit;
     if (own === undefined) {
+      const arrays = findArrays(stored.value).filter((a) => a.rows > 0);
       if (arrays.length === 0) fail(`Result "${stored.id}" has no non-empty arrays to query.`);
       own = arrays[0].path;
     }
     path = own;
-    const target = resolvePath(stored.value, own);
+    let target: unknown;
+    if (own.startsWith(TEAM_PATH_PREFIX)) {
+      const table = teamPlayerTables(stored.value).find((t) => t.path === own);
+      if (!table || stored.toolName !== storedAll[0].toolName || (team && team !== table.team) || games.has(table.game)) {
+        fail(`Cannot verify a distinct game for the same team at "${own}" in result "${stored.id}". Check team_player_paths.`);
+      }
+      team = table.team;
+      games.add(table.game);
+      target = table.rows;
+    } else {
+      target = resolvePath(stored.value, own);
+    }
     if (!Array.isArray(target)) {
       if (target !== undefined && !many && explicit !== undefined) {
         // An object (a box score's game_info, a summary header): return it as is.

@@ -70,6 +70,19 @@ describe("conversation language", () => {
   });
 });
 
+describe("team schedule and availability evidence", () => {
+  it("keeps recent-game scope, injury uncertainty and clarification on all routes", () => {
+    for (const selectedSkills of [[], ["nba"]]) {
+      const prompt = buildSystemPrompt(context({ selectedSkills }));
+      assert.match(prompt, /omit optional season.*preseason/i);
+      assert.match(prompt, /last N.*completed.*newest/i);
+      assert.match(prompt, /summaries in parallel.*team_player_paths.*result_ids/i);
+      assert.match(prompt, /absent from an injury report.*unconfirmed/i);
+      assert.match(prompt, /clarif.*claim.*access/i);
+    }
+  });
+});
+
 describe("forecast grounding", () => {
   it("preserves known market quote provenance on routed and unrouted turns", () => {
     for (const selectedSkills of [[], ["kalshi"], ["markets"]]) {

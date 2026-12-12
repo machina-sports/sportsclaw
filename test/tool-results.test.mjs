@@ -75,14 +75,54 @@ test("the overview has the id, size, arrays with columns and the first rows of t
 
 test("a season schedule's overview also shows the games around now", () => {
   const day = 86_400_000;
-  const now = Date.parse("2026-12-10T12:00:00Z");
+  const now = Date.now();
   const games = Array.from({ length: 30 }, (_, i) => ({ id: String(i), start_time: new Date(now + (i - 20) * day + 3_600_000).toISOString(), status: i < 20 ? "final" : "scheduled" }));
-  assert.deepEqual(nearestFixtureRows(games, now), [17, 18, 19, 20, 21]);
+  assert.deepEqual(nearestFixtureRows(games, now), [15, 16, 17, 18, 19, 20, 21]);
   const overview = JSON.parse(buildResultOverview("r1", { data: { events: games } }, 50_000));
   assert.equal(overview.preview.first_rows[0].id, "0");
-  assert.equal(overview.preview.rows_nearest_now.length, 5);
+  assert.deepEqual(overview.preview.rows_nearest_now.map((g) => g.id), ["15", "16", "17", "18", "19", "20", "21"]);
   assert.equal(nearestFixtureRows(players), undefined, "rows without times get no window");
   assert.equal(nearestFixtureRows(games.slice(0, 5), now), undefined, "a short list is already shown whole");
+});
+
+test("five recent finals remain visible through a postponement and a game in progress", () => {
+  const games = Array.from({ length: 13 }, (_, i) => ({
+    id: i, start_time: new Date(Date.UTC(2026, 11, 1 + i)).toISOString(),
+    status: i === 9 ? "postponed" : i === 10 ? "live" : i < 9 ? "closed" : "scheduled",
+  })).reverse();
+  const indexes = nearestFixtureRows(games, Date.UTC(2026, 11, 11, 1));
+  assert.deepEqual(indexes.map((i) => games[i].id), [4, 5, 6, 7, 8, 9, 10, 11, 12]);
+});
+
+test("a team player path sums the same side across home and away box scores", () => {
+  const box = (id, name, pts) => ({
+    team: { id, name },
+    statistics: [{ athletes: [{ name: "A", stats: { PTS: pts } }, { name: "B", stats: { PTS: 4 } }] }],
+  });
+  const game = (id, ...boxscore) => ({ data: { game_info: { id }, boxscore } });
+  const other = box("7", "Visitors", 99);
+  const first = game("101", other, box("3", "City", "13"));
+  const second = game("102", box("3", "City", "8"), other);
+  const store = new ToolResultStore();
+  const put = (value, tool = "nba_get_game_summary") => store.put(tool, value, 40000);
+  const a = put(first);
+  const b = put(second);
+  const overview = JSON.parse(buildResultOverview(a, first, 40000));
+  assert.equal(overview.game_id, "101");
+  const path = overview.team_player_paths.find((x) => x.team === "City").path;
+  const totals = (id) => JSON.parse(queryToolResult(store, { result_ids: [a, id], path,
+    aggregate: { op: "sum", group_by: "name", field: "stats.PTS" } })).groups;
+  assert.deepEqual(totals(b), [{ name: "A", value: 21, n: 2 }, { name: "B", value: 8, n: 2 }]);
+  assert.equal(JSON.parse(queryToolResult(store, { result_id: a, path: "data.boxscore.0.statistics.0.athletes" })).rows[0].stats.PTS, 99);
+  for (const bad of [
+    game("103", other, box("", "City", 8)), game("104", other, box("4", "City", 8)),
+    game("105", box("3", "Other", 10), box("3", "City", 8)), game("106", other, box("3", "Other", 10)),
+    game("107", other, { team: { id: "3", name: "City" }, statistics: [{ athletes: [] }] }),
+    game("108", box("6", "City", 6), box("3", "City", 8)),
+    game("", other, box("3", "City", 8)),
+    first,
+  ]) assert.throws(() => totals(put(bad)), ToolResultQueryError);
+  assert.throws(() => totals(put(second, "wnba_get_game_summary")), ToolResultQueryError);
 });
 
 test("the overview caps wide rows and long column lists", () => {
