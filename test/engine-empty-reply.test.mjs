@@ -130,9 +130,23 @@ describe("tool budget", () => {
         execute: async () => (executed++, SCORES),
       }),
     });
-    const text = await engine.run("Who won Heat at Lakers?", caller);
+    const logged = [];
+    const consoleError = console.error;
+    console.error = (...args) => {
+      const line = args.join(" ");
+      if (line.includes("tool_budget")) logged.push(line);
+      else consoleError(...args);
+    };
+    let text;
+    try {
+      text = await engine.run("Who won Heat at Lakers?", caller);
+    } finally {
+      console.error = consoleError;
+    }
     assert.equal(text, ANSWER.join(""));
     assert.equal(executed, limit);
+    assert.equal(logged.length, 1, "one tool_budget line per answer");
+    assert.match(logged[0], new RegExp(`"used":${limit},"max":${limit}`));
     assert.equal(stops, empty || ignore || overflow ? 2 : 1);
   }
 
