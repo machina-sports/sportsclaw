@@ -699,6 +699,9 @@ async def query_stream(request: web.Request) -> web.StreamResponse:
                         event = json.loads(decoded)
                         if not isinstance(event, dict):
                             continue
+                        if event.get("type") == "tool_budget":
+                            log("stream: tool_budget")
+                            continue
                         event["user_id"] = user_id
                         await response.write(json.dumps(event).encode() + b"\n")
                     except json.JSONDecodeError:
@@ -832,8 +835,8 @@ async def _query_sync_result(body: dict, user_id: str, timeout: int, on_progress
                     step = _run_step(event)
                     if step is not None:
                         steps.append(step)
-                elif etype in ("text_delta", "text_reset"):
-                    # Streamed answer text: already passed on as progress, never logged.
+                elif etype in ("text_delta", "text_reset", "tool_budget"):
+                    # RunWatch already handled this progress or timing marker.
                     continue
                 elif etype == "image":
                     images.append({
@@ -1312,6 +1315,9 @@ class RunWatch:
 
     def _progress(self, event: dict, at: int) -> dict | None:
         etype = event.get("type")
+        if etype == "tool_budget":
+            self._mark("tool_budget", at)
+            return None
         if etype == "start":
             self._mark("start", at)
             return {"type": "progress", "stage": "started", "at_ms": at}
@@ -1354,7 +1360,7 @@ class RunWatch:
 
     def summary(self, elapsed_ms: int) -> str:
         marks = " ".join(f"{name}_ms={self.marks[name]}" for name in
-                         ("start", "memory", "routing", "thinking", "first_tool", "writing", "first_text", "result")
+                         ("start", "memory", "routing", "thinking", "first_tool", "tool_budget", "writing", "first_text", "result")
                          if name in self.marks)
         text = f" text_chars={self.text_chars}" if self.text else ""
         return f"{marks} tools={self.tools} tool_ms={self.tool_ms}{text} total_ms={elapsed_ms}".strip()

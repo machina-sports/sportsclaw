@@ -906,6 +906,8 @@ export interface GeneratedVideo {
 
 export type ToolProgressEvent =
   | { type: "phase"; label: string }
+  /** Timing marker only. No tool arguments, answer or user identifier. */
+  | { type: "tool_budget" }
   | { type: "tool_start"; toolName: string; toolCallId: string; skillName?: string }
   | {
       type: "tool_finish";
