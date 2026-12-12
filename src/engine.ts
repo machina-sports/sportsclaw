@@ -223,6 +223,7 @@ import { parseJobEnv } from "./media/jobs.js";
 import type { InferenceReceipt } from "./inference/receipt.js";
 import {
   buildResultOverview,
+  compactMarketResult,
   findArrays,
   hasQueryableRows,
   QUERY_TOOL_RESULT_TOOL,
@@ -279,6 +280,11 @@ function storeOversizedJson(store: ToolResultStore, toolName: string, content: s
   if (!shape?.rows) return undefined;
   const id = store.put(toolName, value, content.length);
   if (id === undefined) return undefined;
+  const market = compactMarketResult(toolName, value);
+  if (market !== undefined) {
+    const view = `${TOOL_OUTPUT_TRUNCATED_MARKER}: raw venue discovery lists (*_markets) omitted. Full original: result_id "${id}" via ${QUERY_TOOL_RESULT_TOOL}.]\n${market}`;
+    if (view.length <= TOOL_OUTPUT_CHAR_CAP) return view;
+  }
   // Project every fetched row when it fits. Alphabetical Kalshi boards can
   // hide the highest asks beyond the reader's default page of 20.
   const columns = new Set(shape.columns);

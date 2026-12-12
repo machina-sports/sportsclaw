@@ -348,3 +348,63 @@ test("runDirect (bench baseline arms) offers query_tool_result with the skills' 
   assert.ok(queried, "the query result reached the model");
   assert.match(JSON.stringify(queried.output), /Matthew Stafford.*389/);
 });
+
+test("oversized odds comparisons keep admitted prices, coverage and ranking restrictions together", async () => {
+  const discovery = [{ ticker: "raw-only", note: "x".repeat(TOOL_OUTPUT_CHAR_CAP) }];
+  const quote = { venue: "kalshi", price_kind: null, implied_probability: 0.53, observed_at: null };
+  const comparison = {
+    event_id: "123", home_team: "Home", away_team: "Away",
+    side_prices: { home: { quotes: [quote] }, away: { quotes: [] } },
+    price_basis: "reference", ranking_status: "insufficient_evidence",
+    ranking_reason: "Do not pool incompatible prices.", arbitrage_check: null,
+    sources: { kalshi: { outcome: "ok" }, novig: { outcome: "error" } },
+    warnings: ["Partial coverage"], completeness: { complete: false },
+  };
+  for (const name of ["markets_compare_odds", "markets_compare_market_url"]) {
+    const data = name.endsWith("_url") ? {
+      ...comparison, source_market: { in_downstream_search: false },
+      side_prices: { ...comparison.side_prices, draw: { quotes: [] } },
+    } : comparison;
+    const payload = { status: true, message: "Market coverage", data: { ...data, kalshi_markets: discovery } };
+    const { engine } = engineWithRegistry(() => ({ isError: false, content: JSON.stringify(payload) }), [{ name }]);
+    const tools = turnTools(engine);
+    const view = await tools[name].execute({}, opts);
+    assert.ok(view.length < TOOL_OUTPUT_CHAR_CAP);
+    assert.ok(isTruncatedEvidence(view));
+    assert.match(view, /result_id "r1"/);
+    assert.deepEqual(JSON.parse(view.slice(view.indexOf("\n") + 1)), { ...payload, data });
+    const raw = await tools.query_tool_result.execute({ result_id: "r1", path: "data.kalshi_markets", fields: ["ticker"] }, opts);
+    assert.deepEqual(JSON.parse(raw).rows, [{ ticker: "raw-only" }]);
+  }
+});
+
+test("unrelated tools, unknown shapes and over-limit comparisons retain the queryable overview", async () => {
+  const big = "x".repeat(TOOL_OUTPUT_CHAR_CAP);
+  for (const [name, fields] of [
+    ["other_tool", { side_prices: {} }],
+    ["markets_compare_odds", { other: true }],
+    ["markets_compare_odds", { side_prices: {}, warnings: [big] }],
+  ]) {
+    const content = JSON.stringify({ status: true, data: { ...fields, raw_markets: [{ title: big }] } });
+    const { engine } = engineWithRegistry(() => ({ isError: false, content }), [{ name }]);
+    const view = await turnTools(engine)[name].execute({}, opts);
+    assert.ok(view.length <= TOOL_OUTPUT_CHAR_CAP);
+    assert.equal(JSON.parse(view.slice(view.indexOf("\n") + 1)).result_id, "r1");
+  }
+});
+
+test("one dashboard read retains every game's sportsbook line and the slate warnings", async () => {
+  const games = Array.from({ length: 8 }, (_, i) => ({
+    event_id: String(i), name: "Away at Home", start_time: "2026-12-12T19:00Z", status: "scheduled",
+    espn_odds: i === 5 ? null : { provider: "Source", spread: i + 0.5 },
+  }));
+  const data = { games, count: games.length, warnings: ["Partial venue coverage"] };
+  const raw = games.map(game => ({ ...game, gemini_markets: [{ note: "x".repeat(4800) }] }));
+  const content = JSON.stringify({ status: true, data: { ...data, games: raw } });
+  const name = "markets_get_todays_markets";
+  const { engine } = engineWithRegistry(() => ({ content, isError: false }), [{ name }]);
+  const view = await turnTools(engine)[name].execute({}, opts);
+  assert.ok(view.length < TOOL_OUTPUT_CHAR_CAP);
+  assert.deepEqual(JSON.parse(view.slice(view.indexOf("\n") + 1)).data, data);
+  assert.match(view, /discovery/i);
+});

@@ -93,6 +93,21 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+/** Raw venue discovery can dwarf the validated quotes and hide their coverage and ranking limits. */
+export function compactMarketResult(toolName: string, value: unknown): string | undefined {
+  if (!isPlainObject(value) || !isPlainObject(value.data)) return undefined;
+  const data = value.data;
+  const withoutDiscovery = (row: Record<string, unknown>) =>
+    Object.fromEntries(Object.entries(row).filter(([key, v]) => !(key.endsWith("_markets") && Array.isArray(v))));
+  if ((toolName === "markets_compare_odds" || toolName === "markets_compare_market_url") && isPlainObject(data.side_prices)) {
+    return JSON.stringify({ ...value, data: withoutDiscovery(data) });
+  }
+  if (toolName === "markets_get_todays_markets" && Array.isArray(data.games) && data.games.every(isPlainObject)) {
+    return JSON.stringify({ ...value, data: { ...data, games: data.games.map(withoutDiscovery) } });
+  }
+  return undefined;
+}
+
 function joinPath(base: string, key: string | number): string {
   return base === "" ? String(key) : `${base}.${key}`;
 }

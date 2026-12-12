@@ -72,11 +72,13 @@ describe("conversation language", () => {
 
 describe("forecast grounding", () => {
   it("preserves known market quote provenance on routed and unrouted turns", () => {
-    for (const selectedSkills of [[], ["kalshi"]]) {
+    for (const selectedSkills of [[], ["kalshi"], ["markets"]]) {
       const prompt = buildSystemPrompt(context({ selectedSkills, userPrompt: "What did the YES price do between these two readings?" }));
       const grounding = prompt.split("## Forecast Grounding\n")[1]?.split("\n## ")[0] ?? "";
       assert.match(grounding, /market quotes.*venue.*market.*selection.*units.*timestamps.*when known/i);
       assert.match(grounding, /do not invent.*venue.*quote type.*cause/i);
+      assert.match(grounding, /never average.*venues/i);
+      assert.match(grounding, /one source.*same quote type/i);
     }
   });
 
