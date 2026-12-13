@@ -6461,7 +6461,7 @@ export class sportsclawEngine {
       // no venue filter. Prefer the already-offered dedicated reader for a single venue.
       const dedicatedOffered = activeTools?.some((name) => kept.has(this.registry.getSkillName(name) ?? "")) ?? false;
       if (kept.size === 1 && dedicatedOffered) {
-        for (const name of ["markets_get_todays_markets", "markets_get_sport_markets", "markets_compare_odds", "markets_compare_market_url"]) {
+        for (const name of ["markets_get_todays_markets", "markets_get_sport_markets", "markets_compare_odds", "markets_compare_market_url", "markets_scan_ev", "markets_scan_arbitrage", "markets_smart_money"]) {
           taskDenied.add(name);
         }
       }
