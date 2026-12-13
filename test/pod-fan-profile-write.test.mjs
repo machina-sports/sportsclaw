@@ -3,7 +3,7 @@ import test from "node:test";
 import { MemoryManager, PodMemoryStorage } from "../dist/memory.js";
 
 const user = "synthetic-fan";
-const agent = "ayo";
+const agent = "fan-agent";
 const profile = "# Teams\nWarriors";
 const result = (value) => ({ isError: false, content: JSON.stringify({ data: { data: value } }) });
 

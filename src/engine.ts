@@ -366,7 +366,7 @@ const CORRECTION_READ_STEPS = 3;
  */
 interface CorrectionReads {
   tools: ToolSet;
-  atBudget: () => boolean;
+  beginToolStep: () => boolean;
   onToolCallFinish: (event: ToolFinishEvent) => void;
   refresh: (steps: unknown[], draft: string) => {
     toolOutputs: Array<{ toolName: string; output: string; truncated?: boolean; sourceToolNames?: string[] }>;
@@ -562,7 +562,7 @@ export const DEFAULT_FOLLOWUP_TOOL_BUDGET = 10;
  * step can hold many calls, so it never stopped the slow tail: "why" follow-ups
  * ran 18+ calls and odds questions 14, each a few seconds, past the 18 s target.
  * Follow-ups get the tighter budget: the previous answer already holds most
- * of the data. Ayo's output selectors and deferred memory writes are
+ * of the data. Output card selectors and deferred memory writes are
  * separate from this budget. 0 turns a budget off.
  */
 export function toolBudget(isFollowUp: boolean, env: NodeJS.ProcessEnv = process.env): number {
@@ -2674,7 +2674,7 @@ export class sportsclawEngine {
               stopWhen: stepCountIs(CORRECTION_READ_STEPS),
               // The last step answers with tools off.
               prepareStep: ({ stepNumber }: { stepNumber: number }) =>
-                stepNumber >= CORRECTION_READ_STEPS - 1 || reads.atBudget() ? { activeTools: [], toolChoice: "none" as const } : undefined,
+                stepNumber >= CORRECTION_READ_STEPS - 1 || reads.beginToolStep() ? { activeTools: [], toolChoice: "none" as const } : undefined,
               experimental_onToolCallFinish: reads.onToolCallFinish,
             }
           : {}),
@@ -6532,6 +6532,12 @@ export class sportsclawEngine {
     const atBudget = () => budget.max > 0 && budget.used >= budget.max;
     const budgetExceeded = new Error("Tool budget reached. Answer from the results already available.");
     let selectionStep: "ready" | "active" | "done" = "ready";
+    // Total model steps begun across lanes, retries and correction reads. A direct lookup is step 0.
+    let budgetStep = 0;
+    const beginToolStep = () => {
+      budgetStep++;
+      return atBudget();
+    };
 
     // Tools that may actually execute this run. no_tools keeps only the pure
     // output executors; an advisory shortlist keeps only its own (already
@@ -6573,7 +6579,11 @@ export class sportsclawEngine {
             ...definition,
             execute: ((input, options) => {
               if (atBudget() && !(selector && selectionStep === "active")) throw budgetExceeded;
-              if (!selector) budget.used++;
+              if (!selector && ++budget.used === budget.max) {
+                // Count at reservation: some answers finish without another model step.
+                console.error(`[sportsclaw] tool_budget ${JSON.stringify({ used: budget.used, max: budget.max, step: budgetStep, followUp: isFollowUp && !freshTurnNote })}`);
+                emitProgress?.({ type: "tool_budget" });
+              }
               return run.call(definition, input, options);
             }) as ToolExecute,
           } as ToolSet[string];
@@ -6678,7 +6688,7 @@ export class sportsclawEngine {
           ...(agentActiveTools !== undefined ? { activeTools: agentActiveTools } : {}),
           abortSignal: options?.abortSignal,
           stopWhen: stepCountIs(parallelMaxTurns),
-          prepareStep: () => atBudget() ? { toolChoice: "none" } : undefined,
+          prepareStep: () => beginToolStep() ? { toolChoice: "none" } : undefined,
           maxOutputTokens: budgets.main,
           ...(providerOpts ? { providerOptions: providerOpts } : {}),
           experimental_onToolCallFinish: (event) => {
@@ -6931,7 +6941,7 @@ export class sportsclawEngine {
     const answerSystemPrompt = freshTurnNote
       ? (options?.systemPrompt ? `${options.systemPrompt}\n\n${freshTurnNote}` : freshTurnNote)
       : options?.systemPrompt;
-    // Ayo selectors only package data already fetched. Never restore an executor
+    // Card selectors only package data already fetched. Never restore an executor
     // removed by the caller, routing, or this turn's restrictions.
     const outputTools = selectors.filter((name) => callTools[name]?.execute && (!loopTools || loopTools.includes(name)));
     const callLLM = (messagesOverride?: Message[]) =>
@@ -6962,7 +6972,7 @@ export class sportsclawEngine {
         abortSignal: options?.abortSignal,
         stopWhen: stepCountIs(this.config.maxTurns),
         prepareStep: ({ stepNumber }) => {
-          if (atBudget()) {
+          if (beginToolStep()) {
             if (selectionStep === "ready" && outputTools.length && stepNumber < this.config.maxTurns - 1) {
               selectionStep = "active";
               return {
@@ -7354,7 +7364,7 @@ export class sportsclawEngine {
       const correctionReads: CorrectionReads | undefined = publicReads.length > 0
         ? {
             tools: Object.fromEntries(publicReads.map((name) => [name, callTools[name]])),
-            atBudget,
+            beginToolStep,
             onToolCallFinish: trackToolFinish,
             refresh: (steps, draft) => {
               const { netFailures: failures, verificationContext: context } = failureEvidence();

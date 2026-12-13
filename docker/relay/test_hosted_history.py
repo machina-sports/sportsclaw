@@ -220,6 +220,16 @@ class HostedHistoryRelayTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(caps["progress_contract"], "run-progress-v1")
         self.assertEqual(caps["progress_contracts"], ["run-progress-v1", "run-progress-v2"])
 
+    async def test_tool_budget_is_a_timing_mark_only(self):
+        self.engine_stdout = b'{"type":"tool_budget","detail":"PRIVATE"}\n' + RESULT
+        with mock.patch.object(relay_server, "log") as log:
+            _, lines = await self._progress({"prompt": FOLLOW_UP, "progress": PROGRESS})
+            self.assertEqual([event["type"] for event in lines], ["response"])
+            self.assertNotIn("PRIVATE", str(log.call_args_list))
+            self.assertEqual(str(log.call_args_list).count("tool_budget_ms="), 1)
+        stream = await self.client.post("/api/query", headers=AUTH, json={"prompt": FOLLOW_UP})
+        self.assertNotIn("tool_budget", await stream.text())
+
     def _text_run_stdout(self):
         def line(event):
             return (json.dumps(event) + "\n").encode()
