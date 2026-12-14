@@ -26,3 +26,6 @@ export { MAX_PREP_JOBS, MediaPrep } from "./prep.js";
 export type { PrepSink } from "./prep.js";
 export { MAX_CHECK_ROUNDS, MAX_STATUS_WAIT_SEC, MEDIA_TOOL_NAMES, STEP_INPUT_STRING_CHARS, createMediaTools } from "./tools.js";
 export type { MediaStep, MediaToolName, MediaToolsContext } from "./tools.js";
+export { runSourceSkill } from "./run-skill.js";
+export { directVideo, type VideoTask } from "./video-director.js";
+export { directReplay, type ReplayTools } from "./replay-director.js";

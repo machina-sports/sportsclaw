@@ -504,3 +504,15 @@ clearance. Get the sha256 with `shasum -a 256 game.mp4`, or from `media_source_o
 
 Whether a video may be shown or published stays the operator's responsibility; the switch
 does not clear footage.
+
+### Running one source skill from the host
+
+Use `runSourceSkill(mediaConfig, skillId, kind, sourcePath, input)` for a single approved source-reading job, such as `sports-video/cut-reel` with `{ sport: "volleyball" }`. Pass trusted operator configuration only. The helper discovers the installed guide, checks the approved bundle and source clearance, waits for completion and returns the bundle digest and job record. Use the existing media tools for jobs requiring artifact inputs.
+
+### Attaching game context to a video turn
+
+The host can set `hasGameData` and implement `tools.gameData(sport)` on a `directVideo` task. It resolves a viewer-selected record or file outside the model. After visual inspection, the director passes only the observed sport into that tool. A true result requests a grounded writing pass. The host supplies bounded evidence to the writer and shows the provider name and date alongside the answer. A failed grounded write blocks delivery. Follow-ups stop before rendering. The tool must never accept an arbitrary path, game URL or source credential from a model.
+
+### Directing an interactive replay
+
+Use `directReplay(tools)` when the viewer can switch between the broadcast and estimated spatial views. The host binds the media, inference budget and model. After the initial inspection the director checks each track, asks the model to choose an available action and records whether the model or the fallback policy made each choice. A host can request a closer read or a camera fit. An alternate camera needs explicit confirmation of the same decisive action, fresh tracks and a stronger review. Without supported geometry the viewer opens on the broadcast. The director never accepts a model-supplied file path, endpoint or camera interval.
