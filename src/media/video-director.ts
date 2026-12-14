@@ -1,5 +1,6 @@
 /** A bounded director. The host owns media, billing, consent and model bindings.
  * A model sees observations and selects tools, never paths or endpoints. */
+import { decide } from "../inference/decide.js";
 import type { DecisionProvider, DecisionState } from "../decision-client.js";
 
 type Profile = "fast" | "quality";
@@ -40,7 +41,7 @@ export async function directVideo({
   judge,
   tools,
 }: VideoTask) {
-  const result = await judge.decide({
+  const result = await decide({ purpose: "media_triage" }, judge, {
     state,
     questions: {
       intent: {
