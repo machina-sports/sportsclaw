@@ -298,14 +298,22 @@ export function parseJobEnv(value: unknown): string[] {
 }
 
 /** Ties the caller's source path to its sha256: returns the realpath of a regular file inside the workspace. */
-async function bindSource(workspaceDir: string, path: string, sha256: string): Promise<string> {
+export async function inspectSource(workspaceDir: string, path: string) {
   const realWs = await fs.realpath(workspaceDir).catch(() => undefined);
   const real = await fs.realpath(path).catch(() => undefined);
   if (!realWs || !real || !real.startsWith(realWs + sep)) {
     throw new JobError("source_outside", "The source must be a file inside the workspace.");
   }
   const st = await fs.lstat(real).catch(() => undefined);
-  if (!st || !st.isFile() || (await hashFile(real).catch(() => "")) !== sha256) {
+  if (!st || !st.isFile()) throw new JobError("source_mismatch", "Expected a regular source file.");
+  const sha256 = await hashFile(real).catch(() => "");
+  if (!sha256) throw new JobError("source_mismatch", "Unreadable source.");
+  return { real, sha256 };
+}
+
+async function bindSource(workspaceDir: string, path: string, sha256: string): Promise<string> {
+  const { real, sha256: actual } = await inspectSource(workspaceDir, path);
+  if (actual !== sha256) {
     throw new JobError("source_mismatch", "The source file is not a regular file with the given sha256.");
   }
   return real;
