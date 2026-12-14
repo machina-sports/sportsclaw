@@ -602,9 +602,13 @@ export function queryToolResult(store: ToolResultStore, query: ToolResultQuery, 
   const matched = rows.filter((row) => conditions.every((c) => matches(fieldOf(row, c.field), c.op, c.value)));
   const base = { result_id: id, path: showPath(path), total_rows: rows.length, matched_rows: matched.length };
 
-  if (query.aggregate !== undefined && query.aggregate !== null) {
+  // Models often fill every optional key with blanks ({op:"count", field:"", group_by:""}) when they only want rows.
+  // That shape is placeholder filler: list the rows (matched_rows still carries the count). A blank group_by alone means no grouping.
+  const blankAggregate = isPlainObject(query.aggregate) && query.aggregate.field === "" && query.aggregate.group_by === "";
+  if (query.aggregate !== undefined && query.aggregate !== null && !blankAggregate) {
     if (!isPlainObject(query.aggregate)) fail("aggregate must be an object {op, field?, group_by?}.");
-    const { op, field, group_by: groupBy } = query.aggregate;
+    const { op, field } = query.aggregate;
+    const groupBy = query.aggregate.group_by === "" ? undefined : query.aggregate.group_by;
     if (typeof op !== "string" || !AGGREGATE_OPS.includes(op as AggregateOp)) {
       fail(`aggregate.op must be one of: ${AGGREGATE_OPS.join(", ")}.`);
     }
@@ -618,7 +622,7 @@ export function queryToolResult(store: ToolResultStore, query: ToolResultQuery, 
     if (groupBy === undefined || groupBy === null) {
       return capOutput({ ...base, aggregate: { ...aggregate, ...aggregateValues(aggOp, matched, aggField) } }, "groups", maxChars);
     }
-    if (typeof groupBy !== "string" || groupBy === "") fail("aggregate.group_by must be a column name.");
+    if (typeof groupBy !== "string") fail("aggregate.group_by must be a column name.");
     checkField(rows, columns, groupBy, "aggregate group_by");
     const groups = new Map<string, { key: unknown; rows: unknown[] }>();
     for (const row of matched) {
