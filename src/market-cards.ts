@@ -801,39 +801,54 @@ export function marketTurnResult(input: MarketTurnInput, collector: MarketCardCo
   return withCombo({ ...base, markets: [], reasonCode: noneFound && checkedAt !== null ? "none_found" : null, checkedAt });
 }
 
-/** Local, opt-in association with a sports-skills UCL comparison. Keep rights
- * and provenance on the event and never append it to a hosted v1 card. */
+/** Read an offline sports-skills association. Keep the event and its rights
+ * outside the hosted card. A single two-outcome contract has side "market". */
 export function readMarketCardEvent(value: unknown, comparison: unknown) {
   const card = parseMarketCard(value);
   if (!card || !isPlain(comparison) || comparison.status !== true || !isPlain(comparison.data)) return;
   const data = comparison.data;
   const source = data.source_market;
-  if (data.sport !== "ucl" || !isPlain(source) || source.sport !== data.sport ||
-      source.venue !== card.venue || source.market_type !== "three_way_moneyline" ||
-      source.settlement_period !== "regulation" || typeof data.event_id !== "string" ||
-      !/^\d+$/.test(data.event_id) || source.espn_event_id !== data.event_id) return;
-  if (typeof source.event_id !== "string" || !source.event_id) return;
-  const slug = card.venue === "kalshi"
-    ? source.event_id.toLowerCase() : source.event_slug;
-  if (!card.eventSlug || card.eventSlug !== slug) return;
-  const sides = ["home", "draw", "away"] as const;
-  const contracts = exactKeys(source.contracts, sides);
-  if (!contracts || !sides.every(side => typeof contracts[side] === "string" && contracts[side]) ||
-      new Set(Object.values(contracts)).size !== sides.length) return;
-  const side = sides.find(side => contracts[side] === card.id);
-  if (!side) return;
+  if (!isPlain(source) || source.venue !== card.venue || !isPlain(source.contracts) ||
+      typeof data.sport !== "string" || !data.sport || source.sport !== data.sport ||
+      typeof source.event_id !== "string" || !source.event_id || !card.eventSlug) return;
+  if (card.venue === "kalshi") {
+    if (source.event_id.toLowerCase() !== card.eventSlug || !card.id.startsWith(source.event_id + "-")) return;
+  } else if (source.event_slug !== card.eventSlug) return;
+
+  const contracts = Object.entries(source.contracts);
+  if (contracts.some(([side, id]) => !side.trim() || typeof id !== "string" || !id.trim()) ||
+      new Set(Object.values(source.contracts)).size !== contracts.length) return;
+  if (data.sport === "ucl" && (source.market_type !== "three_way_moneyline" ||
+      source.settlement_period !== "regulation" || !exactKeys(source.contracts, ["home", "draw", "away"]))) return;
+  const side = contracts.find(([, id]) => id === card.id)?.[0];
+  if (!side || (source.market_id !== undefined && String(source.market_id) !== card.id)) return;
 
   const event = readMachinaSportsEvent(data);
   const schema = data.machina_sports_schema;
-  if (!event || event.sport !== "soccer" || event.provider.namespace !== "sports-skills/espn" ||
+  if (!event || !event.competition || !event.sport || event.sport !== data.sport_key ||
+      event.status !== "not_started" || !event.rights.prototypeOnly || event.rights.commercialUse ||
+      event.provider.namespace !== data.provider_namespace || !event.provider.namespace.startsWith("sports-skills/") ||
       typeof data.start_time !== "string" || data.start_time !== (event.temporalEvidence?.source_value ?? event.startTime) ||
       !isPlain(schema) || !Array.isArray(schema.provider_ids)) return;
-  for (const role of ["home", "away"]) {
-    const teams = event.participants.filter(team => team.role === role);
-    if (teams.length !== 1 || !teams[0].name || teams[0].name !== data[role + "_team"]) return;
+  if (source.espn_event_id !== undefined) {
+    if (event.provider.namespace !== "sports-skills/espn" || source.espn_event_id !== data.event_id ||
+        source.provider_namespace !== undefined || source.provider_event_id !== undefined) return;
+  } else if (source.provider_namespace !== event.provider.namespace || source.provider_event_id !== data.event_id) return;
+
+  for (const [kind, id, providerId] of [
+    ["event", event.eventId, data.event_id], ["competition", event.competition.id, data.league],
+  ]) {
+    const ids = schema.provider_ids.filter(row => isPlain(row) && row.entity_type === kind &&
+      row.provider_namespace === event.provider.namespace && (row.machina_id === id || row.provider_id === providerId));
+    if (typeof providerId !== "string" || !providerId || ids.length !== 1 || ids[0].machina_id !== id || ids[0].provider_id !== providerId) return;
   }
-  const ids = schema.provider_ids.filter(id => isPlain(id) && id.entity_type === "event" &&
-    id.provider_namespace === event.provider.namespace);
-  if (ids.length !== 1 || ids[0].provider_id !== data.event_id || ids[0].machina_id !== event.eventId) return;
+  if (event.participants.length) {
+    if (event.participants.length !== 2 || event.participants[0].id === event.participants[1].id) return;
+    for (const role of ["home", "away"]) {
+      const team = event.participants.find(p => p.role === role);
+      if (!team?.name || team.name !== data[role + "_team"]) return;
+    }
+  } else if (!event.players || event.players.length < 2 ||
+             new Set(event.players.map(p => p.id)).size !== event.players.length) return;
   return { event, side };
 }

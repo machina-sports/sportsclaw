@@ -87,6 +87,8 @@ export interface MachinaSportsEvent {
   phase?: MachinaRef;
   site?: MachinaRef;
   participants: MachinaParticipant[];
+  /** Individual entrants in the schema's separate players projection. */
+  players?: MachinaRef[];
   actions: MachinaAction[];
   /**
    * Set when the source stated the start less exactly than the schema needs for `startTime`
@@ -188,6 +190,16 @@ export function readMachinaSportsEvent(document: unknown): MachinaSportsEvent | 
     participants.push({ id: item.id as string, ...rest });
   }
 
+  const players: MachinaRef[] = [];
+  if (view.players !== undefined) {
+    if (!Array.isArray(view.players)) return undefined;
+    for (const item of view.players) {
+      const player = ref(item, "athlete");
+      if (!player || player === INVALID) return undefined;
+      players.push(player);
+    }
+  }
+
   const ids = actionIds(block.sport_schema_graph);
   const actions: MachinaAction[] = [];
   for (const item of view.actions === undefined ? [] : Array.isArray(view.actions) ? view.actions : [INVALID]) {
@@ -212,6 +224,7 @@ export function readMachinaSportsEvent(document: unknown): MachinaSportsEvent | 
     ...(phase ? { phase: phase as MachinaRef } : {}),
     ...(site ? { site: site as MachinaRef } : {}),
     participants,
+    ...(players.length ? { players } : {}),
     actions,
     ...(temporalEvidence ? { temporalEvidence } : {}),
     provider: { namespace: provider.namespace, ...(family ? { family: family as string } : {}) },

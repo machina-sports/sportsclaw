@@ -417,6 +417,33 @@ describe("reading Kalshi tool results", () => {
 describe("market card collector", () => {
   const cite = (collector, ids) => collector.tool.execute({ market_ids: ids }, { toolCallId: "c", messages: [] }).then(JSON.parse);
 
+  it("reads the SDK golf field and rejects conflicting competition or athlete identities", () => {
+    const context = JSON.parse(readFileSync(new URL("./fixtures/machina-sports-schema/golf-market.json", import.meta.url), "utf8"));
+    const card = { ...CARD, id: "540", eventSlug: "fixture-12", slug: "fixture-12", gameStartTime: null,
+      question: "Will Player 1 win?" };
+    const { event, side } = wire.readMarketCardEvent(card, context);
+    assert.equal(side, "market");
+    assert.equal(event.sport, "golf");
+    assert.deepEqual(event.participants, []);
+    assert.deepEqual(event.players.map(player => player.name), ["Player 1", "Player 2", "Player 3"]);
+    for (const mutate of [
+      d => { d.league = "lpga"; },
+      d => { d.machina_sports_schema.rights.commercial_use = true; },
+      d => { d.machina_sports_schema.event_view.status = "closed"; },
+      d => { d.source_market.provider_namespace = "sports-skills/other"; },
+      d => { d.source_market.provider_event_id = "13"; },
+      d => { d.source_market.market_id = "541"; },
+      d => { d.sport_key = "tennis"; },
+      d => { d.machina_sports_schema.event_view.players.pop(); d.machina_sports_schema.event_view.players.pop(); },
+      d => { d.machina_sports_schema.event_view.players[0].id = d.machina_sports_schema.event_view.event_id; },
+      d => { d.machina_sports_schema.event_view.players[1].id = event.players[0].id; },
+    ]) {
+      const mismatch = structuredClone(context);
+      mutate(mismatch.data);
+      assert.equal(wire.readMarketCardEvent(card, mismatch), undefined);
+    }
+  });
+
   it("joins the exact contract to the Machina event without changing the card", () => {
     const comparison = JSON.parse(readFileSync(new URL("./fixtures/machina-sports-schema/kalshi-canonical.json", import.meta.url), "utf8"));
     const { result } = JSON.parse(readFileSync(new URL("./fixtures/kalshi-turn-v1.json", import.meta.url), "utf8"));
