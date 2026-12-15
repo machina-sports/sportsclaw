@@ -27,6 +27,33 @@ const MAX_EVENTS = 50;
 type Row = Record<string, unknown>;
 const isRow = (value: unknown): value is Row => typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** The calendar day in an IANA zone as YYYY-MM-DD. */
+export function localDay(timeZone: string, now = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+}
+
+/** Daily-slate leagues. NFL/CFB scoreboards are week-scoped and tennis is tournament-scoped, so they keep the feed's window. */
+const DAILY_SCOREBOARDS = new Set(["nba", "wnba", "gleague", "nhl", "mlb", "cbb"].map((league) => `${league}_get_scoreboard`));
+
+/**
+ * A dateless daily `<league>_get_scoreboard` call asks the feed for "its" current
+ * day, which can already be tomorrow's slate late in the caller's evening.
+ * Pin it to the caller's local day so
+ * "today" means the user's today. Other tools and explicit dates are unchanged.
+ */
+export function withLocalScoreboardDate(
+  toolName: string,
+  inputSchema: unknown,
+  args: Record<string, unknown>,
+  timeZone: string,
+  now = new Date(),
+): Record<string, unknown> {
+  if (!DAILY_SCOREBOARDS.has(toolName) || args.date !== undefined) return args;
+  const properties = isRow(inputSchema) && isRow(inputSchema.properties) ? inputSchema.properties : undefined;
+  if (!properties || !("date" in properties)) return args;
+  return { ...args, date: localDay(timeZone, now) };
+}
+
 /** Today's league day as YYYY-MM-DD. */
 export function scoreboardDate(now = new Date()): string {
   return dayFormat.format(now);

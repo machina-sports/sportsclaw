@@ -486,6 +486,8 @@ class HostedHistoryRelayTest(unittest.IsolatedAsyncioTestCase):
              ["--pipe", "Route this", "--user", "u1", "--no-tools", "--max-turns", "1"]),
             ({"prompt": "Route this", "max_turns": relay_server.MAX_QUERY_TURNS},
              ["--pipe", "Route this", "--max-turns", str(relay_server.MAX_QUERY_TURNS)]),
+            ({"prompt": "Route this", "time_zone": "America/Sao_Paulo"},
+             ["--pipe", "Route this", "--time-zone", "America/Sao_Paulo"]),
         ]
         for request, expected in cases:
             with self.subTest(request=request):
@@ -599,6 +601,10 @@ class HostedHistoryRelayTest(unittest.IsolatedAsyncioTestCase):
             "string max_turns": {"prompt": FOLLOW_UP, "max_turns": "3"},
             "float max_turns": {"prompt": FOLLOW_UP, "max_turns": 2.0},
             "null max_turns": {"prompt": FOLLOW_UP, "max_turns": None},
+            "unknown time_zone": {"prompt": FOLLOW_UP, "time_zone": "Mars/Olympus"},
+            "offset time_zone": {"prompt": FOLLOW_UP, "time_zone": "+05:00"},
+            "flag-like time_zone": {"prompt": FOLLOW_UP, "time_zone": "--verbose"},
+            "numeric time_zone": {"prompt": FOLLOW_UP, "time_zone": 3},
             "array body": [FOLLOW_UP],
         }
         for label, request in bad.items():
@@ -705,6 +711,7 @@ class HostedHistoryRelayTest(unittest.IsolatedAsyncioTestCase):
             "max_session_id_characters": 128,
             "tools": ["none"],
             "max_turns": relay_server.MAX_QUERY_TURNS,
+            "time_zone": True,
         })
         self.assertNotIn(TOKEN, json.dumps(caps))
         self.assertEqual(len(self.launches), 1, "capabilities run catalog discovery only")
