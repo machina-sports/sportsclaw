@@ -29,7 +29,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it, before, after } from "node:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MockLanguageModelV3 } from "ai/test";
@@ -416,6 +416,15 @@ describe("reading Kalshi tool results", () => {
 
 describe("market card collector", () => {
   const cite = (collector, ids) => collector.tool.execute({ market_ids: ids }, { toolCallId: "c", messages: [] }).then(JSON.parse);
+
+  it("replays the sports-skills response into the exact hosted turn", async () => {
+    const { toolResult, turn, result } = JSON.parse(readFileSync(new URL("./fixtures/kalshi-turn-v1.json", import.meta.url), "utf8"));
+    const collector = wire.createMarketCardCollector();
+    collector.record("kalshi_get_market", JSON.stringify(toolResult), Date.parse(result.checkedAt));
+    const reply = await cite(collector, [toolResult.data.ticker, "KX-UNSEEN"]);
+    assert.deepEqual(reply.not_fetched_this_turn, ["KX-UNSEEN"]);
+    assert.deepEqual(wire.marketTurnResult(turn, collector, false), result);
+  });
 
   it("shows only markets a polymarket tool really returned in this run", async () => {
     const collector = wire.createMarketCardCollector();
