@@ -249,7 +249,8 @@ export function scheduleAnswer(document: unknown): string {
   const event = readMachinaSportsEvent(document);
   const start = event?.startTime ?? event?.temporalEvidence?.source_value;
   const entrants = event?.players ?? event?.participants ?? [];
-  if (!event || event.status !== "not_started" || !event.sport || !event.competition?.name ||
+  const live = isRow(document) ? document.live : undefined;
+  if (!event || event.status !== (live === undefined ? "not_started" : "in_progress") || !event.sport || !event.competition?.name ||
       !event.rights.prototypeOnly || event.rights.commercialUse ||
       typeof start !== "string" || !Number.isFinite(Date.parse(start)) ||
       entrants.length < 2 || (event.players && event.participants.length) ||
@@ -261,6 +262,22 @@ export function scheduleAnswer(document: unknown): string {
   const home = teams.find(row => row.role === "home");
   const away = teams.find(row => row.role === "away");
   if (!event.players && (!home || !away || teams.length !== 2)) throw new Error("Unknown alignment");
+  if (live !== undefined) {
+    const invalid = new Error("Conflicting live observation");
+    if (!isRow(live) || !isRow(live.values) || !event.observedAt || live.event_id !== event.eventId ||
+        live.observed_at !== event.observedAt || typeof live.stage !== "string" || !live.stage.trim() ||
+        !["score", "position", "stage"].includes(String(live.metric))) throw invalid;
+    const values = live.values;
+    if (Object.keys(values).length !== (live.metric === "stage" ? 0 : entrants.length)) throw invalid;
+    const field = entrants.map(row => {
+      if (live.metric === "stage") return row.name;
+      const reading = values[row.id];
+      if (typeof reading !== "string" || !reading.trim() ||
+          (!event.players && teams.find(team => team.id === row.id)?.score !== reading)) throw invalid;
+      return `${row.name} ${live.metric === "position" ? "P" : ""}${reading}`;
+    }).join(", ");
+    return `${event.competition.name} (${event.sport}) — ${field}. Live at ${event.observedAt} · ${live.stage}.`;
+  }
   const field = event.players ? entrants.map(row => row.name).join(", ") : `${away?.name} at ${home?.name}`;
   return `${event.competition.name} (${event.sport}) — ${field}. Scheduled for ${start}.`;
 }

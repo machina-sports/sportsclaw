@@ -138,3 +138,18 @@ it("only reconstructs verified prototype schedules and preserves minute precisio
   view.status = "live";
   assert.throws(() => scheduleAnswer(doc));
 });
+
+it("ties live readings to the exact observed event and preserves zeros", async () => {
+  const { scheduleAnswer } = await import("../dist/schema/machina-sports.js");
+  const doc = nba();
+  const { event_view: view, provenance } = doc.machina_sports_schema;
+  view.status = "in_progress";
+  view.participants[0].score = "0";
+  doc.live = { event_id: view.event_id, observed_at: provenance.observed_at, stage: "Q1 11:42",
+    metric: "score", values: Object.fromEntries(view.participants.map(p => [p.id, p.score])) };
+  assert.match(scheduleAnswer(doc), /Hoopers 0, .*Q1 11:42/);
+  doc.live.values[view.participants[0].id] = "2";
+  assert.throws(() => scheduleAnswer(doc));
+  doc.live.observed_at = "wrong";
+  assert.throws(() => scheduleAnswer(doc));
+});
