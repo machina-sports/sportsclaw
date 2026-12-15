@@ -101,7 +101,7 @@ import { loadConfig, saveConfig, SPORTS_SKILLS_DISCLAIMER } from "./config.js";
 import { MemoryManager, createMemoryStorage } from "./memory.js";
 import { routePromptToSkills, routeToAgents } from "./router.js";
 import { deterministicSkillMatch, parseDeterministicLookup, resolveSkillRoutingSettings } from "./routing/skill-routing.js";
-import { renderScoreboard, scoreboardDate } from "./fast-lookup.js";
+import { renderScoreboard, scoreboardDate, withLocalScoreboardDate } from "./fast-lookup.js";
 import {
   finalizeActiveTools,
   providerToolCeiling,
@@ -2780,8 +2780,9 @@ export class sportsclawEngine {
       toolMap[spec.name] = defineTool({
         description: spec.description,
         inputSchema: jsonSchema(spec.input_schema),
-        execute: async (args: Record<string, unknown>) => {
+        execute: async (modelArgs: Record<string, unknown>) => {
           dataToolTried = true;
+          const args = withLocalScoreboardDate(spec.name, spec.input_schema, modelArgs, this.runTimeZone());
           const signature = buildToolCallSignature(spec.name, args);
           const priorFailure = failedToolSignaturesThisTurn?.get(signature);
           if (priorFailure) {

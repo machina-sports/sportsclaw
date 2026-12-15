@@ -231,6 +231,22 @@ def _validate_history(history: object) -> None:
         raise ValueError(f"history content must total at most {MAX_HISTORY_CHARS} characters")
 
 
+_TIME_ZONE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_+\-/]{0,63}$")
+
+
+def _validate_time_zone(value: object) -> str:
+    """An IANA zone the engine (Node Intl) and the Python skills (ZoneInfo) both load."""
+    from zoneinfo import ZoneInfo
+
+    if not isinstance(value, str) or not _TIME_ZONE_RE.match(value):
+        raise ValueError("time_zone must be an IANA zone such as America/New_York")
+    try:
+        ZoneInfo(value)
+    except Exception:
+        raise ValueError("time_zone must be an IANA zone such as America/New_York") from None
+    return value
+
+
 def query_guard(handler):
     @wraps(handler)
     async def guarded(request):
@@ -264,6 +280,8 @@ def query_guard(handler):
                 # Slips, artifacts and market cards need their output tools.
                 if any(key in body for key in ("slip", "artifact", "market", "stat")):
                     raise ValueError('tools "none" cannot be combined with slip, artifact, market or stat')
+            if "time_zone" in body:
+                _validate_time_zone(body["time_zone"])
             if "max_turns" in body:
                 turns = body["max_turns"]
                 if isinstance(turns, bool) or not isinstance(turns, int) or not 1 <= turns <= MAX_QUERY_TURNS:
@@ -385,7 +403,9 @@ async def capabilities(request):
                       "max_session_id_characters": MAX_SESSION_ID_CHARS,
                       # Optional per-run limits; omitting them keeps the default run.
                       "tools": ["none"],
-                      "max_turns": MAX_QUERY_TURNS},
+                      "max_turns": MAX_QUERY_TURNS,
+                      # Optional IANA zone for the run's local date and "today".
+                      "time_zone": True},
             # Readiness only: the decision credential itself is never disclosed.
             "decision": {"protocol_version": "1.0", "path": DECISION_ROUTE,
                          "data_policy": decision_data_policy(),
@@ -568,7 +588,7 @@ def _build_delegated_body(body: object) -> dict:
     if source_id == target_id:
         raise AgentApiError("self-delegation is not allowed")
     delegated = {"prompt": prompt, "agent_id": target_id, "_delegated": True}
-    for key in ("user_id", "provider", "model", "verbose", "format", "timeout", "api_key", "history_mode"):
+    for key in ("user_id", "provider", "model", "verbose", "format", "timeout", "api_key", "history_mode", "time_zone"):
         if key in body:
             delegated[key] = body[key]
     return delegated
@@ -1176,6 +1196,8 @@ def _build_cmd(body: dict) -> list[str]:
         cmd.append("--no-tools")
     if body.get("max_turns") is not None:
         cmd.extend(["--max-turns", str(body["max_turns"])])
+    if body.get("time_zone") is not None:
+        cmd.extend(["--time-zone", _validate_time_zone(body["time_zone"])])
 
     system_prompt = body.get("system_prompt")
     if system_prompt:

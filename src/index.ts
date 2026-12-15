@@ -2520,6 +2520,27 @@ export function takeRunLimits(args: string[]): { noTools: boolean; maxTurns?: nu
   return { noTools, maxTurns: Number(raw) };
 }
 
+/**
+ * Parse --time-zone <IANA zone>: the caller's local zone for this run's date,
+ * time and "today". Invalid zones fail before any model call. Removes it from `args`.
+ */
+export function takeTimeZone(args: string[]): string | undefined {
+  const idx = args.indexOf("--time-zone");
+  if (idx < 0) return undefined;
+  const zone = args[idx + 1];
+  if (zone === undefined || zone.startsWith("--") || !/^[A-Za-z][A-Za-z0-9_+\-/]{0,63}$/.test(zone)) {
+    throw new Error("--time-zone requires an IANA zone such as America/New_York");
+  }
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: zone });
+  } catch {
+    throw new Error(`--time-zone: unknown zone ${zone}`);
+  }
+  args.splice(idx, 2);
+  if (args.includes("--time-zone")) throw new Error("--time-zone may be given only once");
+  return zone;
+}
+
 /** Parse --session-id <id>: an opaque caller session, independent of --user. */
 export function takeOneShotSessionId(args: string[]): string | undefined {
   const idx = args.indexOf("--session-id");
@@ -2854,9 +2875,11 @@ async function cmdQuery(args: string[]): Promise<void> {
   // --max-turns); invalid values fail before any call.
   let sampling;
   let runLimits: ReturnType<typeof takeRunLimits>;
+  let timeZone: string | undefined;
   try {
     sampling = takeSamplingArgs(args);
     runLimits = takeRunLimits(args);
+    timeZone = takeTimeZone(args);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     if (forceJson || forcePipe || !process.stdout.isTTY) {
@@ -2990,6 +3013,7 @@ async function cmdQuery(args: string[]): Promise<void> {
         onProgress: (event) => emitNdjson({ ...event, category: "progress" }),
         streamText: streamTextFlag,
         ...conversation,
+        ...(timeZone ? { timeZone } : {}),
         ...(conversation.slip !== undefined
           ? {
               onSlipResult: (typed: SlipTurnResult) => {
@@ -3067,6 +3091,7 @@ async function cmdQuery(args: string[]): Promise<void> {
         agentIds,
         delegated,
         ...conversation,
+        ...(timeZone ? { timeZone } : {}),
       });
       console.log(renderMarkdown(result));
       await saveGeneratedImages(engine);
@@ -3100,6 +3125,7 @@ async function cmdQuery(args: string[]): Promise<void> {
         onProgress: tracker.handler,
         abortSignal: cancel.abortSignal,
         ...conversation,
+        ...(timeZone ? { timeZone } : {}),
       });
       s.stop(tracker.doneSummary());
       console.log(renderMarkdown(result));
@@ -3629,6 +3655,7 @@ function printHelp(): void {
   console.log("  --seed <n>       Pin the sampling seed where the provider supports one");
   console.log("  --no-tools       Offer the model no tools; it answers from the prompt alone");
   console.log(`  --max-turns <n>  Cap the run at n model steps (1-${DEFAULT_CONFIG.maxTurns})`);
+  console.log("  --time-zone <zone>  IANA zone for this run's local date and \"today\" (e.g. America/New_York)");
   console.log("  --help, -h       Show this help message");
   console.log("");
   console.log("Configuration:");
