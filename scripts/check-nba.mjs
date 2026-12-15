@@ -9,6 +9,7 @@ const dir = process.argv[2];
 const read = file => JSON.parse(readFileSync(join(dir, file), "utf8"));
 const doc = read("envelope.json");
 const event = readMachinaSportsEvent(doc);
+assert.ok(event, "SportsClaw refused the canonical NBA envelope");
 const source = read("observation.json").observation.raw.event;
 assert.equal(event.competition.name, "NBA");
 assert.equal(event.rights.prototypeOnly, true);
@@ -23,12 +24,14 @@ const tool = { toolName: "nba_get_scoreboard", input: { date: source.game_date }
   output: JSON.stringify({ status: true, data: { events: [source] } }), isError: false };
 const answer = dataAnswer(query, [tool]);
 assert.ok(answer, "No verified scoreboard answer");
-for (const side of ["home", "away"]) {
+const teams = ["away", "home"].map(side => {
   const native = source.competitors.find(c => c.home_away === side);
   const team = event.participants.find(p => p.role === side);
+  assert.ok(native && team, "Missing " + side + " participant");
   assert.equal(native.team.name, team.name);
   assert.equal(String(native.score), team.score);
-  const expected = source.status === "not_started" ? team.name : team.name + " " + team.score;
-  assert.ok(answer.includes(expected), "Answer omitted " + expected);
-}
+  return source.status === "not_started" ? team.name : team.name + " " + team.score;
+});
+const matchup = source.status === "not_started" ? teams.join(" at ") + ", " : teams.join(", ") + " (";
+assert.ok(answer.includes("\n- " + matchup), "Wrong matchup or score in answer");
 writeFileSync(join(dir, "turn.json"), JSON.stringify({ query, tool, answer, event }, null, 2));
