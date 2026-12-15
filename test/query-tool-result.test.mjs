@@ -75,6 +75,47 @@ test("an oversized JSON result returns an overview (marker, result id, columns) 
   assert.equal(overview.preview.first_rows.length, 5);
 });
 
+test("oversized Kalshi boards surface leaders beyond the first page and keep the original queryable", async () => {
+  const markets = Array.from({ length: 30 }, (_, i) => ({
+    ticker: `KXNBA-27-${i}`, event_ticker: "KXNBA-27", status: "active",
+    yes_sub_title: ({ 1: "Boston", 22: "Philadelphia", 26: "San Antonio" })[i] ?? `Team ${i}`,
+    yes_ask_dollars: i === 26 ? "0.2600" : i === 1 || i === 22 ? "0.1000" : "0.0100",
+    last_price_dollars: "0.0200", updated_time: "2026-11-30T23:31:55Z", rules_primary: "x".repeat(1200),
+  }));
+  for (const [name, data] of [
+    ["kalshi_get_event", { event: { markets }, markets: [] }],
+    ["kalshi_get_events", { events: [{ markets }] }],
+    ["kalshi_get_markets", { markets, cursor: "" }],
+  ]) {
+    const content = JSON.stringify({ status: true, data });
+    assert.ok(content.length > TOOL_OUTPUT_CHAR_CAP);
+    const { engine } = engineWithRegistry(() => ({ isError: false, content }), [{ name }]);
+    const tools = turnTools(engine);
+    const out = await tools[name].execute({}, opts);
+    assert.ok(out.length <= TOOL_OUTPUT_CHAR_CAP && isTruncatedEvidence(out));
+    const page = JSON.parse(out.slice(out.indexOf("\n") + 1));
+    assert.equal(page.rows?.length, 30, name);
+    assert.deepEqual(page.rows.slice(0, 3).map((m) => [m.yes_sub_title, m.yes_ask_dollars]),
+      [["San Antonio", "0.2600"], ["Boston", "0.1000"], ["Philadelphia", "0.1000"]]);
+    assert.equal(page.rows[0].last_price_dollars, "0.0200");
+    assert.equal(page.rows[0].updated_time, markets[26].updated_time);
+    assert.ok(summarizeToolOutputForEvidence(out).includes("San Antonio"));
+    const original = JSON.parse(await tools.query_tool_result.execute({ result_id: "r1", limit: 1 }, opts));
+    assert.deepEqual(original.rows, [markets[0]]);
+  }
+});
+
+test("a multi-event Kalshi listing keeps both boards discoverable", async () => {
+  const markets = Array.from({ length: 20 }, (_, i) => ({
+    ticker: `TEST-${i}`, event_ticker: "TEST", yes_ask_dollars: "0.1000", rules_primary: "x".repeat(1000),
+  }));
+  const content = JSON.stringify({ data: { events: [{ markets }, { markets }] } });
+  const { engine } = engineWithRegistry(() => ({ isError: false, content }), [{ name: "kalshi_get_events" }]);
+  const out = await turnTools(engine).kalshi_get_events.execute({}, opts);
+  assert.match(out, /data\.events\.1\.markets/);
+  assert.doesNotMatch(out, /Highest YES ask/);
+});
+
 test("query_tool_result returns the right top-5 rows of the stored result", async () => {
   const { engine } = engineWithRegistry(() => ({ isError: false, content: bigStats() }));
   const tools = turnTools(engine);
