@@ -364,7 +364,7 @@ const KALSHI_CARD = Object.freeze({
   outcomes: [{ name: "Yes", price: 0.4 }, { name: "No", price: 0.6 }],
   volume: null,
   liquidity: null,
-  gameStartTime: "2026-10-20T22:00:00Z",
+  gameStartTime: null,
   readAt: READ_AT,
 });
 const kalshiEvent = (markets) => ({ event_ticker: "KXUCLGAME-26OCT20PSGBAR", series_ticker: "KXUCLGAME", title: "PSG vs Barcelona", markets });
@@ -416,6 +416,44 @@ describe("reading Kalshi tool results", () => {
 
 describe("market card collector", () => {
   const cite = (collector, ids) => collector.tool.execute({ market_ids: ids }, { toolCallId: "c", messages: [] }).then(JSON.parse);
+
+  it("joins the exact contract to the Machina event without changing the card", () => {
+    const comparison = JSON.parse(readFileSync(new URL("./fixtures/machina-sports-schema/kalshi-canonical.json", import.meta.url), "utf8"));
+    const { result } = JSON.parse(readFileSync(new URL("./fixtures/kalshi-turn-v1.json", import.meta.url), "utf8"));
+    const card = structuredClone(result.markets[0]);
+    const { event, side } = wire.readMarketCardEvent(card, comparison);
+    assert.equal(side, "home");
+    assert.equal(event.eventId, comparison.data.machina_sports_schema.event_view.event_id);
+    assert.equal(event.temporalEvidence.source_value, "2026-10-20T19:00Z");
+    assert.equal(event.rights.prototypeOnly, true);
+    assert.equal(event.rights.commercialUse, false);
+    assert.deepEqual(card, result.markets[0]);
+
+    const poly = structuredClone(comparison);
+    const eventSlug = "ucl-psg-fcb-2026-10-20";
+    poly.data.source_market = {
+      sport: "ucl", venue: "polymarket", event_id: "1149399", event_slug: eventSlug,
+      espn_event_id: "401915399", market_type: "three_way_moneyline", settlement_period: "regulation",
+      contracts: { home: "5409678", draw: "5409679", away: "5409680" },
+    };
+    const draw = { ...CARD, id: "5409679", eventSlug, question: "Will the match end in a draw?", gameStartTime: null };
+    assert.deepEqual(wire.readMarketCardEvent(draw, poly), { event, side: "draw" });
+    for (const mutate of [
+      d => { d.event_id = d.source_market.espn_event_id = "401915403"; },
+      d => { d.source_market.contracts.home = "OTHER"; },
+      d => { d.source_market.contracts.draw = card.id; },
+      d => { d.source_market.venue = "polymarket"; },
+      d => { d.source_market.event_id = "OTHER"; },
+      d => { d.home_team = d.away_team; },
+      d => { d.start_time = "2026-10-20T22:00Z"; },
+      d => { delete d.machina_sports_schema.rights; },
+      d => { d.machina_sports_schema.schema_version = "unknown"; },
+    ]) {
+      const mismatch = structuredClone(comparison);
+      mutate(mismatch.data);
+      assert.equal(wire.readMarketCardEvent(card, mismatch), undefined);
+    }
+  });
 
   it("replays the sports-skills response into the exact hosted turn", async () => {
     const { toolResult, turn, result } = JSON.parse(readFileSync(new URL("./fixtures/kalshi-turn-v1.json", import.meta.url), "utf8"));

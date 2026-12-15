@@ -26,6 +26,7 @@
  * stores, renders or talks to the network.
  */
 
+import { readMachinaSportsEvent } from "./schema/machina-sports.js";
 import { tool as defineToolRaw, jsonSchema, type Tool } from "ai";
 
 // Same cast workaround as artifact-output.ts / slip-output.ts.
@@ -463,8 +464,8 @@ const cleanTitle = (v: unknown): string | null =>
  * it (Kalshi's own "chance" is that last price). The question is the market's
  * title, after its event's title when the result carries one ("PSG vs
  * Barcelona: PSG wins"). Volume is in contracts, not dollars, so it is never
- * shown; liquidity is shown only from Kalshi's dollar field. The game time is
- * Kalshi's `occurrence_datetime` when present.
+ * shown; liquidity is shown only from Kalshi's dollar field. Kalshi's occurrence
+ * time can be hours after kickoff, so it cannot supply gameStartTime.
  */
 function kalshiCardFrom(node: Record<string, unknown>, eventTitle: string | null, eventTicker: string | null, readAt: string): MarketCard | null {
   const ticker = node.ticker;
@@ -479,7 +480,6 @@ function kalshiCardFrom(node: Record<string, unknown>, eventTitle: string | null
   if (!status) return null;
   const evTicker = typeof node.event_ticker === "string" && node.event_ticker.length > 0 ? node.event_ticker : eventTicker;
   const eventSlug = evTicker && SLUG.test(evTicker.toLowerCase()) ? evTicker.toLowerCase() : null;
-  const occurs = node.occurrence_datetime;
   return parseMarketCard({
     contract: MARKET_CARD_CONTRACT,
     venue: "kalshi",
@@ -492,9 +492,7 @@ function kalshiCardFrom(node: Record<string, unknown>, eventTitle: string | null
     outcomes: [{ name: "Yes", price: yes }, { name: "No", price: Math.round((1 - yes) * 10_000) / 10_000 }],
     volume: null,
     liquidity: kalshiDollars(node.liquidity_dollars),
-    gameStartTime: typeof occurs === "string" && occurs.length > 0 && occurs.length <= 40 && !CONTROL.test(occurs) && !UNPAIRED.test(occurs) && !occurs.startsWith("0001-")
-      ? occurs
-      : null,
+    gameStartTime: null,
     readAt,
   });
 }
@@ -801,4 +799,41 @@ export function marketTurnResult(input: MarketTurnInput, collector: MarketCardCo
     return withCombo({ ...base, markets, reasonCode: null, checkedAt: checkedAt !== null && checkedAt >= latestRead ? checkedAt : latestRead });
   }
   return withCombo({ ...base, markets: [], reasonCode: noneFound && checkedAt !== null ? "none_found" : null, checkedAt });
+}
+
+/** Local, opt-in association with a sports-skills UCL comparison. Keep rights
+ * and provenance on the event and never append it to a hosted v1 card. */
+export function readMarketCardEvent(value: unknown, comparison: unknown) {
+  const card = parseMarketCard(value);
+  if (!card || !isPlain(comparison) || comparison.status !== true || !isPlain(comparison.data)) return;
+  const data = comparison.data;
+  const source = data.source_market;
+  if (data.sport !== "ucl" || !isPlain(source) || source.sport !== data.sport ||
+      source.venue !== card.venue || source.market_type !== "three_way_moneyline" ||
+      source.settlement_period !== "regulation" || typeof data.event_id !== "string" ||
+      !/^\d+$/.test(data.event_id) || source.espn_event_id !== data.event_id) return;
+  if (typeof source.event_id !== "string" || !source.event_id) return;
+  const slug = card.venue === "kalshi"
+    ? source.event_id.toLowerCase() : source.event_slug;
+  if (!card.eventSlug || card.eventSlug !== slug) return;
+  const sides = ["home", "draw", "away"] as const;
+  const contracts = exactKeys(source.contracts, sides);
+  if (!contracts || !sides.every(side => typeof contracts[side] === "string" && contracts[side]) ||
+      new Set(Object.values(contracts)).size !== sides.length) return;
+  const side = sides.find(side => contracts[side] === card.id);
+  if (!side) return;
+
+  const event = readMachinaSportsEvent(data);
+  const schema = data.machina_sports_schema;
+  if (!event || event.sport !== "soccer" || event.provider.namespace !== "sports-skills/espn" ||
+      typeof data.start_time !== "string" || data.start_time !== (event.temporalEvidence?.source_value ?? event.startTime) ||
+      !isPlain(schema) || !Array.isArray(schema.provider_ids)) return;
+  for (const role of ["home", "away"]) {
+    const teams = event.participants.filter(team => team.role === role);
+    if (teams.length !== 1 || !teams[0].name || teams[0].name !== data[role + "_team"]) return;
+  }
+  const ids = schema.provider_ids.filter(id => isPlain(id) && id.entity_type === "event" &&
+    id.provider_namespace === event.provider.namespace);
+  if (ids.length !== 1 || ids[0].provider_id !== data.event_id || ids[0].machina_id !== event.eventId) return;
+  return { event, side };
 }
