@@ -126,3 +126,15 @@ it("never projects conflicting provenance rights or ambiguous event mappings", (
     }
   }
 });
+
+it("only reconstructs verified prototype schedules and preserves minute precision", async () => {
+  const { scheduleAnswer } = await import("../dist/schema/machina-sports.js");
+  const doc = soccer();
+  const view = doc.machina_sports_schema.event_view;
+  view.status = "not_started";
+  delete view.start_time;
+  view.temporal_evidence = {source_value: "2026-12-01T13:30Z"};
+  assert.match(scheduleAnswer(doc), /Scheduled for 2026-12-01T13:30Z\.$/);
+  view.status = "live";
+  assert.throws(() => scheduleAnswer(doc));
+});

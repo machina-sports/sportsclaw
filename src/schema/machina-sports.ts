@@ -243,3 +243,24 @@ export function readMachinaSportsEvent(document: unknown): MachinaSportsEvent | 
     provenance,
   };
 }
+
+/** Deterministic replacement for a disputed schedule answer in local replay. */
+export function scheduleAnswer(document: unknown): string {
+  const event = readMachinaSportsEvent(document);
+  const start = event?.startTime ?? event?.temporalEvidence?.source_value;
+  const entrants = event?.players ?? event?.participants ?? [];
+  if (!event || event.status !== "not_started" || !event.sport || !event.competition?.name ||
+      !event.rights.prototypeOnly || event.rights.commercialUse ||
+      typeof start !== "string" || !Number.isFinite(Date.parse(start)) ||
+      entrants.length < 2 || (event.players && event.participants.length) ||
+      new Set(entrants.map(row => row.id)).size !== entrants.length ||
+      entrants.some(row => !row.name?.trim())) {
+    throw new Error("Unverified scheduled event");
+  }
+  const teams = event.participants;
+  const home = teams.find(row => row.role === "home");
+  const away = teams.find(row => row.role === "away");
+  if (!event.players && (!home || !away || teams.length !== 2)) throw new Error("Unknown alignment");
+  const field = event.players ? entrants.map(row => row.name).join(", ") : `${away?.name} at ${home?.name}`;
+  return `${event.competition.name} (${event.sport}) — ${field}. Scheduled for ${start}.`;
+}
