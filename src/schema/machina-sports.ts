@@ -172,6 +172,15 @@ export function readMachinaSportsEvent(document: unknown): MachinaSportsEvent | 
   if (temporalEvidence !== undefined && !isRow(temporalEvidence)) return undefined;
   const provider = view.provider;
   if (!isRow(provider) || typeof provider.namespace !== "string" || !provider.namespace) return undefined;
+  // Check internal consistency here, before any caller projects the event.
+  const original = provenance.rights;
+  if (!isRow(original) || original.data_class !== rights.data_class ||
+      original.commercial_use !== rights.commercial_use || original.prototype_only !== rights.prototype_only ||
+      !rights.data_class.trim() || !Array.isArray(block.provider_ids)) return undefined;
+  const events = block.provider_ids.filter(row => isRow(row) && row.entity_type === "event");
+  if (events.length !== 1 || events[0].machina_id !== view.event_id ||
+      events[0].provider_namespace !== provider.namespace ||
+      typeof events[0].provider_id !== "string" || !events[0].provider_id.trim()) return undefined;
   const family = text(provider.family);
 
   const scalars = texts(view, [["label", "label"], ["sport", "sport"], ["status", "status"], ["start_time", "startTime"], ["end_time", "endTime"]]);

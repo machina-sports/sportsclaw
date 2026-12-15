@@ -106,3 +106,23 @@ describe("reading a Machina Sports Schema envelope", () => {
     assert.equal(readMachinaSportsEvent(changed((m) => { m.event_view.participants[0].score = 2; })), undefined, "a value the schema writes as text, given as a number");
   });
 });
+
+it("never projects conflicting provenance rights or ambiguous event mappings", () => {
+  for (const make of [soccer, nba]) {
+    for (const change of [
+      b => { b.provenance.rights.commercial_use = !b.rights.commercial_use; },
+      b => { b.provenance.rights.prototype_only = !b.rights.prototype_only; },
+      b => { b.provenance.rights.data_class = "another-source"; },
+      (b, row) => { row.machina_id = b.event_view.participants[0].id; },
+      (b, row) => { row.provider_namespace = "other"; },
+      (b, row) => { b.provider_ids.push({ ...row, provider_id: "ambiguous" }); },
+    ]) {
+      const doc = make();
+      const block = doc.machina_sports_schema;
+      block.provider_ids.reverse();
+      assert.ok(readMachinaSportsEvent(doc));
+      change(block, block.provider_ids.find(row => row.entity_type === "event"));
+      assert.equal(readMachinaSportsEvent(doc), undefined);
+    }
+  }
+});
