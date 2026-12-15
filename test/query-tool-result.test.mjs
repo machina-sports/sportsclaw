@@ -321,3 +321,12 @@ test("a blank aggregate placeholder lists rows, and a blank group_by means no gr
   const count = JSON.parse(await tools.query_tool_result.execute({ result_id: "r1", aggregate: { op: "count", group_by: "" } }, opts));
   assert.equal(count.aggregate.value, 400);
 });
+
+test("only count can be a blank aggregate placeholder", async () => {
+  const { ToolResultStore, queryToolResult } = await import("../dist/tool-results.js");
+  const store = new ToolResultStore();
+  const result_id = store.put("test", { data: [{ a: 4 }, { a: 5 }] }, 50);
+  for (const op of ["sum", "unknown"]) {
+    assert.throws(() => queryToolResult(store, { result_id, aggregate: { op, field: "", group_by: "" } }), /aggregate\.(field|op)/);
+  }
+});

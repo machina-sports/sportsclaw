@@ -604,7 +604,7 @@ export function queryToolResult(store: ToolResultStore, query: ToolResultQuery, 
 
   // Models often fill every optional key with blanks ({op:"count", field:"", group_by:""}) when they only want rows.
   // That shape is placeholder filler: list the rows (matched_rows still carries the count). A blank group_by alone means no grouping.
-  const blankAggregate = isPlainObject(query.aggregate) && query.aggregate.field === "" && query.aggregate.group_by === "";
+  const blankAggregate = isPlainObject(query.aggregate) && query.aggregate.op === "count" && query.aggregate.field === "" && query.aggregate.group_by === "";
   if (query.aggregate !== undefined && query.aggregate !== null && !blankAggregate) {
     if (!isPlainObject(query.aggregate)) fail("aggregate must be an object {op, field?, group_by?}.");
     const { op, field } = query.aggregate;
