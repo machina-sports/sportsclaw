@@ -64,9 +64,10 @@ jobs:
           "$RUNNER_TEMP/relay-history-venv/bin/python" -m unittest discover -s docker/relay -p test_query_runtime.py
       - name: Relay output contracts (stubbed aiohttp, fake CLI, stdlib only)
         run: |
-          python3 -m unittest discover -s docker/relay -p test_market_contract.py
-          python3 -m unittest discover -s docker/relay -p test_artifact_contract.py
-          python3 -m unittest discover -s docker/relay -p test_slip_contract.py
+          for suite in docker/relay/test_*_contract.py; do
+            python3 -m unittest discover -s docker/relay -p "$(basename "$suite")"
+          done
+          python3 -m unittest discover -s docker/relay -p 'test_*_contract.py'
       - name: Decision-score eval harness (offline, no network, stdlib only)
         run: python3 -m unittest discover -s eval/decision-score -p 'test_*.py'
 

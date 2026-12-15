@@ -9,9 +9,8 @@
 ## Build, Test & Lint Commands
 - Install Dependencies: `npm install`
 - Compile TS: `npm run build`
-- Run Linter: `npm run lint`
 - Run Tests: `npm test`
-- Execute CLI locally: `node dist/index.js <command>` or `npm run cli -- <command>`
+- Execute CLI locally: `node dist/index.js <command>`
 
 ## Code Conventions
 - Files: kebab-case.ts

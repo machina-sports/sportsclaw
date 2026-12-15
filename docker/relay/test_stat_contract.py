@@ -28,17 +28,10 @@ PROSE = "He went over in 2 of 3."
 
 
 def setUpModule():
-    # A fresh work dir each time; the relay read its CLI path once, at import, so point it there again.
     harness.setUpModule()
     global relay_server, stat_contract
-    import relay_server as relay  # noqa: E402
-    import stat_contract as contract  # noqa: E402
-    relay.SPORTSCLAW_ENTRY = os.environ["SPORTSCLAW_ENTRY"]
-    relay_server, stat_contract = relay, contract
-
-
-def tearDownModule():
-    harness.tearDownModule()
+    relay_server = harness.relay_server
+    import stat_contract
 
 
 def result(cards=(), reason=None, nonce=NONCE):

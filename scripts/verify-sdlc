@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+npm run build
+node --test test/market-cards.test.mjs test/machina-sports-schema.test.mjs
+python3 -m unittest discover -s docker/relay -p 'test_*_contract.py'

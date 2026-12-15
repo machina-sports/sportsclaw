@@ -106,3 +106,50 @@ describe("reading a Machina Sports Schema envelope", () => {
     assert.equal(readMachinaSportsEvent(changed((m) => { m.event_view.participants[0].score = 2; })), undefined, "a value the schema writes as text, given as a number");
   });
 });
+
+it("never projects conflicting provenance rights or ambiguous event mappings", () => {
+  for (const make of [soccer, nba]) {
+    for (const change of [
+      b => { b.provenance.rights.commercial_use = !b.rights.commercial_use; },
+      b => { b.provenance.rights.prototype_only = !b.rights.prototype_only; },
+      b => { b.provenance.rights.data_class = "another-source"; },
+      (b, row) => { row.machina_id = b.event_view.participants[0].id; },
+      (b, row) => { row.provider_namespace = "other"; },
+      (b, row) => { b.provider_ids.push({ ...row, provider_id: "ambiguous" }); },
+    ]) {
+      const doc = make();
+      const block = doc.machina_sports_schema;
+      block.provider_ids.reverse();
+      assert.ok(readMachinaSportsEvent(doc));
+      change(block, block.provider_ids.find(row => row.entity_type === "event"));
+      assert.equal(readMachinaSportsEvent(doc), undefined);
+    }
+  }
+});
+
+it("only reconstructs verified prototype schedules and preserves minute precision", async () => {
+  const { scheduleAnswer } = await import("../dist/schema/machina-sports.js");
+  const doc = soccer();
+  const view = doc.machina_sports_schema.event_view;
+  view.status = "not_started";
+  delete view.start_time;
+  view.temporal_evidence = {source_value: "2026-12-01T13:30Z"};
+  assert.match(scheduleAnswer(doc), /Scheduled for 2026-12-01T13:30Z\.$/);
+  view.status = "live";
+  assert.throws(() => scheduleAnswer(doc));
+});
+
+it("ties live readings to the exact observed event and preserves zeros", async () => {
+  const { scheduleAnswer } = await import("../dist/schema/machina-sports.js");
+  const doc = nba();
+  const { event_view: view, provenance } = doc.machina_sports_schema;
+  view.status = "in_progress";
+  view.participants[0].score = "0";
+  doc.live = { event_id: view.event_id, observed_at: provenance.observed_at, stage: "Q1 11:42",
+    metric: "score", values: Object.fromEntries(view.participants.map(p => [p.id, p.score])) };
+  assert.match(scheduleAnswer(doc), /Hoopers 0, .*Q1 11:42/);
+  doc.live.values[view.participants[0].id] = "2";
+  assert.throws(() => scheduleAnswer(doc));
+  doc.live.observed_at = "wrong";
+  assert.throws(() => scheduleAnswer(doc));
+});

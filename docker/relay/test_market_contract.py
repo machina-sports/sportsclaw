@@ -27,11 +27,9 @@ import contextlib
 import io
 import json
 import os
-import shutil
-import sys
-import tempfile
-import types
 import unittest
+
+from relay_contract_fixture import load_relay
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOKEN = "relay-market-test-token-01234567"
@@ -116,52 +114,13 @@ def body(market_input=None, **extra):
 relay_server = None
 market_contract = None
 slip_contract = None
-WORK = None
-
-
-class _Response:
-    def __init__(self, data, status=200, headers=None):
-        self.data = data
-        self.status = status
-        self.headers = headers or {}
 
 
 def setUpModule():
-    global relay_server, market_contract, slip_contract, WORK
-    WORK = tempfile.mkdtemp(prefix="sportsclaw-relay-market-")
-    os.makedirs(os.path.join(WORK, "dist"))
-    with open(os.path.join(WORK, "dist", "index.py"), "w", encoding="utf-8") as handle:
-        handle.write(FAKE_CLI)
-    with open(os.path.join(WORK, "package.json"), "w", encoding="utf-8") as handle:
-        json.dump({"version": "0.0.0-test"}, handle)
-    os.environ.update({
-        "SPORTSCLAW_BIN": sys.executable,
-        "SPORTSCLAW_ENTRY": os.path.join(WORK, "dist", "index.py"),
-        "AGENTS_API_TOKEN": TOKEN,
-        "HIGHLIGHTS_JOBS_ROOT": os.path.join(WORK, "jobs"),
-        "HIGHLIGHTS_MEDIA_ROOT": os.path.join(WORK, "media"),
-        "FAKE_LOG": os.path.join(WORK, "fake.log"),
-        "FAKE_STDOUT": os.path.join(WORK, "fake.out"),
-    })
-    web = types.SimpleNamespace(
-        Request=object, Response=_Response, StreamResponse=object, Application=dict,
-        json_response=lambda data, status=200, headers=None: _Response(data, status, headers),
-        HTTPBadRequest=Exception, run_app=None,
-    )
-    aiohttp = types.ModuleType("aiohttp")
-    aiohttp.web = web
-    sys.modules["aiohttp"] = aiohttp
-    sys.path.insert(0, HERE)
-    import relay_server as relay  # noqa: E402
-    import market_contract as contract  # noqa: E402
-    import slip_contract as slips  # noqa: E402
-    # The relay reads its CLI path once, at import; another test module may have imported it first.
-    relay.SPORTSCLAW_ENTRY = os.environ["SPORTSCLAW_ENTRY"]
-    relay_server, market_contract, slip_contract = relay, contract, slips
-
-
-def tearDownModule():
-    shutil.rmtree(WORK, ignore_errors=True)
+    global relay_server, market_contract, slip_contract
+    relay_server = load_relay(FAKE_CLI, TOKEN)
+    import market_contract
+    import slip_contract
 
 
 class Req:
@@ -492,6 +451,17 @@ class MarketGates(RelayCase):
 
 
 class MarketSync(RelayCase):
+    def test_shared_kalshi_turn(self):
+        with open(os.path.join(HERE, "../../test/fixtures/kalshi-turn-v1.json"), encoding="utf-8") as f:
+            fixture = json.load(f)
+        turn, result = fixture["turn"], fixture["result"]
+        self.enable()
+        self.child_prints({"type": "result", "text": PROSE, "market": result})
+        response = self.query(body(market_input=turn))
+        self.assertEqual(response.status, 200)
+        self.assertEqual(response.data["market"], result)
+        self.assertIsNone(market_contract.parse_market_turn_result(result, dict(turn, nonce="another_nonce_0123456789")))
+
     def test_market_cards_ride_beside_the_text(self):
         self.enable()
         self.child_prints({"type": "result", "text": PROSE, "market": result([CARD, SPARSE])})

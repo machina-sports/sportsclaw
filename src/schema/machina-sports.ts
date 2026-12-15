@@ -87,6 +87,8 @@ export interface MachinaSportsEvent {
   phase?: MachinaRef;
   site?: MachinaRef;
   participants: MachinaParticipant[];
+  /** Individual entrants in the schema's separate players projection. */
+  players?: MachinaRef[];
   actions: MachinaAction[];
   /**
    * Set when the source stated the start less exactly than the schema needs for `startTime`
@@ -170,6 +172,15 @@ export function readMachinaSportsEvent(document: unknown): MachinaSportsEvent | 
   if (temporalEvidence !== undefined && !isRow(temporalEvidence)) return undefined;
   const provider = view.provider;
   if (!isRow(provider) || typeof provider.namespace !== "string" || !provider.namespace) return undefined;
+  // Check internal consistency here, before any caller projects the event.
+  const original = provenance.rights;
+  if (!isRow(original) || original.data_class !== rights.data_class ||
+      original.commercial_use !== rights.commercial_use || original.prototype_only !== rights.prototype_only ||
+      !rights.data_class.trim() || !Array.isArray(block.provider_ids)) return undefined;
+  const events = block.provider_ids.filter(row => isRow(row) && row.entity_type === "event");
+  if (events.length !== 1 || events[0].machina_id !== view.event_id ||
+      events[0].provider_namespace !== provider.namespace ||
+      typeof events[0].provider_id !== "string" || !events[0].provider_id.trim()) return undefined;
   const family = text(provider.family);
 
   const scalars = texts(view, [["label", "label"], ["sport", "sport"], ["status", "status"], ["start_time", "startTime"], ["end_time", "endTime"]]);
@@ -186,6 +197,16 @@ export function readMachinaSportsEvent(document: unknown): MachinaSportsEvent | 
     const rest = texts(item, [["role", "role"], ["name", "name"], ["score", "score"], ["outcome", "outcome"]]);
     if (rest === INVALID) return undefined;
     participants.push({ id: item.id as string, ...rest });
+  }
+
+  const players: MachinaRef[] = [];
+  if (view.players !== undefined) {
+    if (!Array.isArray(view.players)) return undefined;
+    for (const item of view.players) {
+      const player = ref(item, "athlete");
+      if (!player || player === INVALID) return undefined;
+      players.push(player);
+    }
   }
 
   const ids = actionIds(block.sport_schema_graph);
@@ -212,6 +233,7 @@ export function readMachinaSportsEvent(document: unknown): MachinaSportsEvent | 
     ...(phase ? { phase: phase as MachinaRef } : {}),
     ...(site ? { site: site as MachinaRef } : {}),
     participants,
+    ...(players.length ? { players } : {}),
     actions,
     ...(temporalEvidence ? { temporalEvidence } : {}),
     provider: { namespace: provider.namespace, ...(family ? { family: family as string } : {}) },
@@ -220,4 +242,42 @@ export function readMachinaSportsEvent(document: unknown): MachinaSportsEvent | 
     capabilities,
     provenance,
   };
+}
+
+/** Deterministic replacement for a disputed schedule answer in local replay. */
+export function scheduleAnswer(document: unknown): string {
+  const event = readMachinaSportsEvent(document);
+  const start = event?.startTime ?? event?.temporalEvidence?.source_value;
+  const entrants = event?.players ?? event?.participants ?? [];
+  const live = isRow(document) ? document.live : undefined;
+  if (!event || event.status !== (live === undefined ? "not_started" : "in_progress") || !event.sport || !event.competition?.name ||
+      !event.rights.prototypeOnly || event.rights.commercialUse ||
+      typeof start !== "string" || !Number.isFinite(Date.parse(start)) ||
+      entrants.length < 2 || (event.players && event.participants.length) ||
+      new Set(entrants.map(row => row.id)).size !== entrants.length ||
+      entrants.some(row => !row.name?.trim())) {
+    throw new Error("Unverified scheduled event");
+  }
+  const teams = event.participants;
+  const home = teams.find(row => row.role === "home");
+  const away = teams.find(row => row.role === "away");
+  if (!event.players && (!home || !away || teams.length !== 2)) throw new Error("Unknown alignment");
+  if (live !== undefined) {
+    const invalid = new Error("Conflicting live observation");
+    if (!isRow(live) || !isRow(live.values) || !event.observedAt || live.event_id !== event.eventId ||
+        live.observed_at !== event.observedAt || typeof live.stage !== "string" || !live.stage.trim() ||
+        !["score", "position", "stage"].includes(String(live.metric))) throw invalid;
+    const values = live.values;
+    if (Object.keys(values).length !== (live.metric === "stage" ? 0 : entrants.length)) throw invalid;
+    const field = entrants.map(row => {
+      if (live.metric === "stage") return row.name;
+      const reading = values[row.id];
+      if (typeof reading !== "string" || !reading.trim() ||
+          (!event.players && teams.find(team => team.id === row.id)?.score !== reading)) throw invalid;
+      return `${row.name} ${live.metric === "position" ? "P" : ""}${reading}`;
+    }).join(", ");
+    return `${event.competition.name} (${event.sport}) — ${field}. Live at ${event.observedAt} · ${live.stage}.`;
+  }
+  const field = event.players ? entrants.map(row => row.name).join(", ") : `${away?.name} at ${home?.name}`;
+  return `${event.competition.name} (${event.sport}) — ${field}. Scheduled for ${start}.`;
 }
