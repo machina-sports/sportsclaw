@@ -197,6 +197,15 @@ function inferHelperSkills(prompt: string, installed: Set<string>): Set<string> 
     if (/\b(markets dashboard|compare odds|evaluate market|unified odds)\b/.test(p)) {
       out.add("markets");
     }
+    // Cross-venue scans (markets_scan_ev, markets_scan_arbitrage, markets_smart_money).
+    // Not bare "ev" or "edge": both are everyday words.
+    if (
+      /\b(arbs?|arbitrage|arbitragem|expected value|valor esperado|positive ev|ev bets?|value bets?|smart money|sharp money|whales?|big bets|block trades?)\b|(^|\s)\+ev\b/.test(p)
+    ) {
+      out.add("markets");
+      if (installed.has("kalshi")) out.add("kalshi");
+      if (installed.has("polymarket")) out.add("polymarket");
+    }
     // Co-activate with prediction market skills when both present
     if (
       (out.has("kalshi") || out.has("polymarket")) &&
