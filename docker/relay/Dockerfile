@@ -58,7 +58,10 @@ RUN python3 -c "import sys; assert sys.version_info >= (3, 10), f'Python too old
 ARG SPORTS_SKILLS_VERSION=0.45.6
 # [all] brings every skill's own dependencies (FastF1, the nflverse readers, ...).
 # Without them the engine's start-up check finds F1 missing and tries a repair.
-RUN pip install --no-cache-dir "sports-skills[all]==${SPORTS_SKILLS_VERSION}" aiohttp
+# 0.45.6 is published on GitHub only. Constrain its origin and verify the wheel digest.
+RUN if [ "$SPORTS_SKILLS_VERSION" = "0.45.6" ]; then \
+        pip install --no-cache-dir "sports-skills[all] @ https://github.com/machina-sports/sports-skills/releases/download/v0.45.6/sports_skills-0.45.6-py3-none-any.whl#sha256=2d5130cad40d37506280075c010d14fd1f2723fc85d0a05fad90d287f3c5f9f7" aiohttp; \
+    else pip install --no-cache-dir "sports-skills[all]==${SPORTS_SKILLS_VERSION}" aiohttp; fi
 
 # The engine uses this environment as it is: it never creates a second one or
 # runs pip here. Any pip that does run is held to the pin.
