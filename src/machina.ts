@@ -17,6 +17,10 @@ import {
 
 export async function cmdMachina(args: string[]): Promise<void> {
   const sub = args[0];
+  if (["quote","request","approve","result","report"].includes(sub)) {
+    const { commerceCommand } = await import("./commerce.js");
+    return commerceCommand(args);
+  }
   if (sub !== "connect") {
     console.error("Usage: sportsclaw machina connect [project] [--org <org>] [--probe]");
     console.error("  Connects a Machina premium pod via machina-cli (mints a durable key).");

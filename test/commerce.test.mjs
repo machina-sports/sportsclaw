@@ -1,0 +1,128 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { quote, transact } from "../dist/commerce.js";
+
+const service = "fantasy",
+  meter = "changes";
+const openapi =
+  "https://agents.machina.gg/zcj/test/services/fantasy/openapi.json";
+function catalog() {
+  const price = {
+    serviceSlug: service,
+    meterSlug: meter,
+    unit: "call",
+    unitSize: 1,
+    defaultMaxQuantity: 1,
+    priceUsd: "0.030000",
+  };
+  const listing = {
+    slug: service,
+    openapi,
+    meters: [{ key: meter, unit: "call", plans: ["payg"] }],
+  };
+  const manifest = {
+    acceptingOrders: true,
+    services: [listing],
+    plans: [
+      {
+        slug: "payg",
+        basePriceUsd: "0.000000",
+        minimumPurchaseUsd: "0.010000",
+        billingMode: "payg",
+        prices: [price],
+      },
+    ],
+  };
+  const operation = {
+    "x-zeroclick-services": [service],
+    "x-payment-info": {
+      access: "payg",
+      price: { currency: "USD", amount: "0.030000", mode: "fixed" },
+    },
+    requestBody: {
+      content: {
+        "application/json": {
+          schema: { properties: { competition: { enum: ["nfl", "fpl"] } } },
+        },
+      },
+    },
+    responses: { 200: {} },
+  };
+  const read = async (url) => {
+    if (url === "https://agents.machina.gg/manifest.json") return manifest;
+    assert.equal(url, openapi);
+    return { paths: { "/fantasy/v1/changes": { post: operation } } };
+  };
+  return { manifest, price, listing, operation, read };
+}
+test("Unlisted, mismatched or off-origin quotes are unavailable", async () => {
+  for (const change of [
+    (x) => (x.listing.openapi = "https://example.org/"),
+    (x) => (x.manifest.services = []),
+    (x) => (x.price.priceUsd = "0.040000"),
+    (x) => (x.operation.requestBody = {}),
+    (x) => (x.manifest.acceptingOrders = false),
+  ]) {
+    const x = catalog();
+    change(x);
+    assert.equal((await quote("nfl", x.read)).available, false);
+  }
+});
+for (const cap of ["userMicros", "agentMicros"]) {
+  test("Atomic one-shot simulation and " + cap, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "quotes-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const x = catalog(),
+      now = Date.now();
+    const run = (a, b) => transact(root, a, b, now, x.read);
+    await writeFile(
+      join(root, "limits.json"),
+      JSON.stringify({
+        agent: "a",
+        user: "u",
+        userMicros: 90000,
+        agentMicros: 90000,
+        [cap]: 30000,
+        expires: now + 60000,
+      }),
+    );
+    const ids = [];
+    for (const input of ["private payload", "second"]) {
+      const path = join(root, "input.json");
+      await writeFile(path, JSON.stringify({ goal: "fpl", input }));
+      ids.push((await run("request", path)).id);
+    }
+    assert.ok(
+      !(await readFile(join(root, "rehearsal.json"), "utf8")).includes(
+        "private payload",
+      ),
+    );
+    x.price.priceUsd = "0.100000";
+    await assert.rejects(run("approve", ids[0]), /Quote changed/);
+    x.price.priceUsd = "0.030000";
+    const results = await Promise.allSettled(
+      ids.map((id) => run("approve", id)),
+    );
+    assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
+    const id = ids[results.findIndex((r) => r.status === "fulfilled")];
+    await assert.rejects(run("approve", id));
+    await run("result", id + ":delivered:6000");
+    await assert.rejects(run("result", id + ":delivered:6000"));
+    await run("quote", "fpl");
+    const report = await run("report");
+    assert.deepEqual(report.discovery.fpl, { lookups: 1, listed: 1 });
+    assert.equal(report.purchases, 0);
+    assert.deepEqual(report.byGoal.fpl, {
+      simulation: true,
+      quotes: 2,
+      approvals: 1,
+      purchases: 0,
+      simulatedDeliveries: 1,
+      simulatedRevenueMicros: 30000,
+      simulatedGrossMargin: 0.8,
+    });
+  });
+}

@@ -180,3 +180,14 @@ Join the community on Discord to discuss sportsclaw, sports-skills, and building
 
 ---
 *Built by the [Machina Sports](https://machina.gg) team.*
+
+### Read-only Machina quotes and local rehearsals
+
+Run `sportsclaw machina quote nfl`, `sportsclaw machina quote fpl` or `sportsclaw machina quote snapshot` to check the public listing and matching OpenAPI price. These GET requests send no roster, credentials or task text. Missing services return available=false. A listing is not evidence of coverage for your exact game. No command here purchases a service or funds a wallet.
+
+For a local simulation only, create a private ~/.sportsclaw/commerce/limits.json with user and agent identifiers, positive integer userMicros and agentMicros in millionths of USD, and expires in Unix milliseconds. Totals accumulate across reservations in this directory, including failures. Local identity labels are test inputs, not authenticated principals.
+
+1. Run `sportsclaw machina request ./input.json` with a goal of snapshot, nfl or fpl and a nonempty input string describing the exact request. Only a digest binds the local input. Review the offer and request ID.
+2. Run `sportsclaw machina approve ID` to simulate one approval within five minutes. The current quote is checked again under a local lock. Changes, expiry, reuse and exceeding either limit are rejected.
+3. Run `sportsclaw machina result ID:delivered:6000` to simulate a delivery with a cost of 6,000 USD millionths. Use failed or correction for an unbilled outcome and unknown for an unmeasured cost.
+4. Run `sportsclaw machina report` to see lookup counts and simulated results by goal. Unknown costs leave margin unset. Local simulations are never counted as actual purchases.
