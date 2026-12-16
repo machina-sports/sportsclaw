@@ -7,6 +7,21 @@ import lockfile from "proper-lockfile";
 
 const manifestUrl = "https://agents.machina.gg/manifest.json";
 const operations = {
+  wc_resolve: ["match-context", "resolve", "/world-cup/v1/resolve", "call"],
+  wc_schedule: ["match-context", "schedule", "/world-cup/v1/get-schedule", "call"],
+  wc_event_context: ["match-context", "event_context", "/world-cup/v1/get-event-context", "call"],
+  wc_standings: ["match-context", "standings", "/world-cup/v1/get-standings", "call"],
+  wc_squads: ["match-context", "squads", "/world-cup/v1/get-squads", "call"],
+  wc_injuries: ["match-context", "injuries", "/world-cup/v1/get-injuries", "call"],
+  wc_player_performance: ["match-context", "player_performance", "/world-cup/v1/get-player-performance-context", "call"],
+  wc_match_forecast: ["forecasts", "match_forecast", "/world-cup/v1/get-match-forecast", "call"],
+  wc_backtest: ["forecasts", "backtest", "/world-cup/v1/backtest-forecasts", "call"],
+  wc_match_recap: ["finished-content", "match_recap", "/world-cup/v1/skills/match-recap", "call"],
+  wc_player_spotlight: ["finished-content", "player_spotlight", "/world-cup/v1/skills/player-spotlight", "call"],
+  schedule: ["event-intelligence", "event_schedule", "/markets/v1/events/schedule", "call"],
+  resolve: ["event-intelligence", "resolve_event", "/markets/v1/events/resolve", "call"],
+  compare: ["event-intelligence", "compare_event", "/markets/v1/events/compare", "call"],
+
   nfl: ["fantasy", "changes", "/fantasy/v1/changes", "call"],
   fpl: ["fantasy", "changes", "/fantasy/v1/changes", "call"],
   snapshot: [
@@ -35,7 +50,7 @@ async function readPublic(url: string) {
 
 export async function quote(goal: Goal, read = readPublic) {
   if (!Object.hasOwn(operations, goal))
-    throw new Error("Choose nfl, fpl or snapshot");
+    throw new Error("Choose a supported commerce goal");
   const [service, meter, path, unit] = operations[goal];
   const unavailable = { goal, available: false, paid: false } as const;
   const manifest = await read(manifestUrl);
@@ -101,7 +116,10 @@ export async function quote(goal: Goal, read = readPublic) {
     JSON.stringify(op["x-zeroclick-services"]) !== JSON.stringify([service]) ||
     !op.responses?.["200"] ||
     !body ||
-    (goal !== "snapshot" &&
+    (service === "event-intelligence" &&
+      !(goal === "schedule" ? ["sport", "league", "date"] : ["sport", "league", "date", "participant"])
+        .every((key) => Array.isArray(body.required) && body.required.includes(key) && body.properties?.[key]?.type === "string")) ||
+    (service === "fantasy" &&
       (!Array.isArray(body.properties?.competition?.enum) ||
         !body.properties.competition.enum.includes(goal)))
   )
