@@ -3629,7 +3629,7 @@ function printHelp(): void {
   console.log("  sportsclaw mcp add <url>           Connect an MCP server (Machina pod, etc.)");
   console.log("  sportsclaw mcp remove <name>       Disconnect an MCP server");
   console.log("  sportsclaw mcp list                List configured MCP servers");
-  console.log("  sportsclaw machina quote nfl|fpl|snapshot|schedule|resolve|compare|wc_<meter>|league_<meter>|market_history|market_movers|player_trend  Read a listing without purchasing");
+  console.log("  sportsclaw machina quote nfl|fpl|snapshot|schedule|resolve|compare|wc_<meter>|league_<meter>|market_analysis|market_history|market_movers|player_trend  Read a listing without purchasing");
   console.log("  sportsclaw machina connect [proj]  Connect a Machina premium pod (via machina-cli)");
   console.log("  sportsclaw games prepare ...       Validate a versioned game build brief");
   console.log("  sportsclaw games submit ... --yes  Submit the pinned brief to Factory");

@@ -16,6 +16,7 @@ const candidateKeys: Record<string, string[]> = {
   player_trend: ["league", "player_id", "stat"],
 };
 const operations = {
+  market_analysis: ["market-analysis", "market_analysis", "/markets/v1/analyze", "call"],
   league_schedule: ["league-intelligence", "league_schedule", "/leagues/v1/get-schedule", "call"],
   league_standings: ["league-intelligence", "league_standings", "/leagues/v1/get-standings", "call"],
   league_injuries: ["league-intelligence", "league_injuries", "/leagues/v1/get-injuries", "call"],
@@ -137,6 +138,14 @@ export async function quote(goal: Goal, read = readPublic) {
     JSON.stringify(op["x-zeroclick-services"]) !== JSON.stringify([service]) ||
     !op.responses?.["200"] ||
     !body ||
+    (goal === "market_analysis" && (
+      price.priceUsd !== "0.020000" ||
+      !["markets","threshold_bps","authorized_for_processing"].every(key => Array.isArray(body.required) && body.required.includes(key)) ||
+      body.properties?.authorized_for_processing?.const !== true ||
+      body.properties?.markets?.minItems !== 2 || body.properties?.markets?.maxItems !== 2 ||
+      !Array.isArray(body.properties?.markets?.items?.required) ||
+      !body.properties.markets.items.required.includes("terms")
+    )) ||
     (candidateKeys[goal] && !candidateKeys[goal].every((key) =>
       Array.isArray(body.required) && body.required.includes(key) && body.properties?.[key]?.type === "string")) ||
     (service === "event-intelligence" &&
