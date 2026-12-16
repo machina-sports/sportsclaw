@@ -166,3 +166,31 @@ test("league and trend quotes stay unavailable until the seller lists their exac
     assert.equal((await quote(goal, read)).available, true);
   }
 });
+
+test("analysis quote requires explicit authorization, two markets and settlement terms", async () => {
+  const x = catalog();
+  const goal = "market_analysis";
+  const service = "market-analysis";
+  assert.equal((await quote(goal, x.read)).available, false);
+  x.listing.slug = x.price.serviceSlug = service;
+  x.listing.openapi = openapi.replace("fantasy", service);
+  x.listing.meters[0].key = x.price.meterSlug = goal;
+  x.operation["x-zeroclick-services"] = [service];
+  const read = async (url) => url === x.listing.openapi
+    ? { paths: { "/markets/v1/analyze": { post: x.operation } } } : x.read(url);
+  const properties = {
+    markets: {minItems: 2, maxItems: 2, items: {required: ["terms"]}},
+    authorized_for_processing: {const: true}, threshold_bps: {type: "integer"},
+  };
+  x.operation.requestBody.content["application/json"].schema = {
+    required: Object.keys(properties), properties,
+  };
+  assert.equal((await quote(goal, read)).available, false);
+  x.price.priceUsd = x.operation["x-payment-info"].price.amount = "0.020000";
+  assert.equal((await quote(goal, read)).available, true);
+  properties.authorized_for_processing.const = false;
+  assert.equal((await quote(goal, read)).available, false);
+  properties.authorized_for_processing.const = true;
+  properties.markets.items.required = [];
+  assert.equal((await quote(goal, read)).available, false);
+});

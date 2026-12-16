@@ -35,5 +35,5 @@ for (const [goal, item] of Object.entries(preview.proposed)) {
   assert.equal(result.paid, false);
   results.push({ goal, usd: result.usd });
 }
-assert.equal(results.length, 7);
+assert.equal(results.length, draft.paths["/markets/v1/analyze"] ? 1 : 7);
 console.log(JSON.stringify({ simulated: true, results }, null, 2));
