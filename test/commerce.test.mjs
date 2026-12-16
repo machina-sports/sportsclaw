@@ -144,3 +144,25 @@ test("Event quotes require a listing and the right selector", async () => {
   };
   assert.equal((await quote("compare", read)).available, true);
 });
+
+test("league and trend quotes stay unavailable until the seller lists their exact terms", async () => {
+  for (const [goal, serviceName, path, fields] of [
+    ["league_event_context", "league-intelligence", "/leagues/v1/get-event-context", ["league"]],
+    ["market_movers", "sports-trends", "/trends/v1/market-movers", ["venue", "market_id", "outcome"]],
+    ["player_trend", "sports-trends", "/trends/v1/player-trend", ["league", "player_id", "stat"]],
+  ]) {
+    const x = catalog();
+    assert.equal((await quote(goal, x.read)).available, false);
+    x.listing.slug = x.price.serviceSlug = serviceName;
+    x.listing.openapi = openapi.replace("fantasy", serviceName);
+    x.listing.meters[0].key = x.price.meterSlug = goal;
+    x.operation["x-zeroclick-services"] = [serviceName];
+    const read = async (url) => url === x.listing.openapi
+      ? { paths: { [path]: { post: x.operation } } } : x.read(url);
+    assert.equal((await quote(goal, read)).available, false);
+    x.operation.requestBody.content["application/json"].schema = {
+      required: fields, properties: Object.fromEntries(fields.map(key => [key, {type:"string"}]))
+    };
+    assert.equal((await quote(goal, read)).available, true);
+  }
+});

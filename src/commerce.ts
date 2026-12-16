@@ -6,7 +6,24 @@ import { join } from "node:path";
 import lockfile from "proper-lockfile";
 
 const manifestUrl = "https://agents.machina.gg/manifest.json";
+const candidateKeys: Record<string, string[]> = {
+  league_schedule: ["league"],
+  league_standings: ["league"],
+  league_injuries: ["league"],
+  league_event_context: ["league"],
+  market_history: ["venue", "market_id", "outcome"],
+  market_movers: ["venue", "market_id", "outcome"],
+  player_trend: ["league", "player_id", "stat"],
+};
 const operations = {
+  league_schedule: ["league-intelligence", "league_schedule", "/leagues/v1/get-schedule", "call"],
+  league_standings: ["league-intelligence", "league_standings", "/leagues/v1/get-standings", "call"],
+  league_injuries: ["league-intelligence", "league_injuries", "/leagues/v1/get-injuries", "call"],
+  league_event_context: ["league-intelligence", "league_event_context", "/leagues/v1/get-event-context", "call"],
+  market_history: ["sports-trends", "market_history", "/trends/v1/market-history", "call"],
+  market_movers: ["sports-trends", "market_movers", "/trends/v1/market-movers", "call"],
+  player_trend: ["sports-trends", "player_trend", "/trends/v1/player-trend", "call"],
+
   wc_resolve: ["match-context", "resolve", "/world-cup/v1/resolve", "call"],
   wc_schedule: ["match-context", "schedule", "/world-cup/v1/get-schedule", "call"],
   wc_event_context: ["match-context", "event_context", "/world-cup/v1/get-event-context", "call"],
@@ -107,7 +124,11 @@ export async function quote(goal: Goal, read = readPublic) {
   const schema = await read(listing.openapi);
   const op = schema.paths?.[path]?.post;
   const payment = op?.["x-payment-info"];
-  const body = op?.requestBody?.content?.["application/json"]?.schema;
+  const input = op?.requestBody?.content?.["application/json"]?.schema;
+  const ref = input?.$ref;
+  const body = candidateKeys[goal] && typeof ref === "string" && /^#\/components\/schemas\/[A-Za-z0-9_-]+$/.test(ref)
+    ? schema.components?.schemas?.[ref.split("/").pop()!]
+    : input;
   if (
     payment?.access !== "payg" ||
     payment.price?.currency !== "USD" ||
@@ -116,6 +137,8 @@ export async function quote(goal: Goal, read = readPublic) {
     JSON.stringify(op["x-zeroclick-services"]) !== JSON.stringify([service]) ||
     !op.responses?.["200"] ||
     !body ||
+    (candidateKeys[goal] && !candidateKeys[goal].every((key) =>
+      Array.isArray(body.required) && body.required.includes(key) && body.properties?.[key]?.type === "string")) ||
     (service === "event-intelligence" &&
       !(goal === "schedule" ? ["sport", "league", "date"] : ["sport", "league", "date", "participant"])
         .every((key) => Array.isArray(body.required) && body.required.includes(key) && body.properties?.[key]?.type === "string")) ||
