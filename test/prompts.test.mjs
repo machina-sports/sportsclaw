@@ -167,3 +167,11 @@ describe("buildSystemPrompt", () => {
     assert.match(out, /on-air/i);
   });
 });
+
+describe("slate-wide market questions", () => {
+  it("asks for one get_todays_markets call and its moneyline_board, not compare_odds per game", async () => {
+    const { TOOL_USE } = await import("../dist/prompts/sections.js");
+    assert.match(TOOL_USE, /call `get_todays_markets` once for that sport with `view: "board"` and answer from its `moneyline_board`/);
+    assert.match(TOOL_USE, /do not call `compare_odds` game by game/);
+  });
+});

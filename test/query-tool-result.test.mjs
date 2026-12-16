@@ -348,3 +348,26 @@ test("runDirect (bench baseline arms) offers query_tool_result with the skills' 
   assert.ok(queried, "the query result reached the model");
   assert.match(JSON.stringify(queried.output), /Matthew Stafford.*389/);
 });
+
+test("a blank aggregate placeholder lists rows, and a blank group_by means no grouping", async () => {
+  const { engine } = engineWithRegistry(() => ({ isError: false, content: bigStats() }));
+  const tools = turnTools(engine);
+  await tools.nfl_get_stats.execute({}, opts);
+  const rows = JSON.parse(
+    await tools.query_tool_result.execute({ result_id: "r1", limit: 3, aggregate: { op: "count", field: "", group_by: "" } }, opts),
+  );
+  assert.equal(rows.returned_rows, 3);
+  assert.equal(rows.matched_rows, 400);
+  assert.equal(rows.aggregate, undefined);
+  const count = JSON.parse(await tools.query_tool_result.execute({ result_id: "r1", aggregate: { op: "count", group_by: "" } }, opts));
+  assert.equal(count.aggregate.value, 400);
+});
+
+test("only count can be a blank aggregate placeholder", async () => {
+  const { ToolResultStore, queryToolResult } = await import("../dist/tool-results.js");
+  const store = new ToolResultStore();
+  const result_id = store.put("test", { data: [{ a: 4 }, { a: 5 }] }, 50);
+  for (const op of ["sum", "unknown"]) {
+    assert.throws(() => queryToolResult(store, { result_id, aggregate: { op, field: "", group_by: "" } }), /aggregate\.(field|op)/);
+  }
+});

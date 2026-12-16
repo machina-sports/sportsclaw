@@ -51,13 +51,17 @@ RUN python3 -c "import sys; assert sys.version_info >= (3, 10), f'Python too old
 # tool catalogs. Override with --build-arg SPORTS_SKILLS_VERSION=x.y.z.
 # The schema bootstrap below requires every default skill, so this must be a
 # release that ships them all: `mma` first appears in 0.42.0. 0.43.0 adds
-# polymarket `resolve_us_market`, used for Polymarket US links. 0.45.4 is the
+# polymarket `resolve_us_market`, used for Polymarket US links. 0.45.6 is the
 # release the relay runs: lazy sport imports, the stats.nba.com cool-down, soccer
-# season totals and venue searches shared across processes.
-ARG SPORTS_SKILLS_VERSION=0.45.4
+# season totals, venue searches shared across processes, one fetch per missing
+# venue response and a short per-game odds cache.
+ARG SPORTS_SKILLS_VERSION=0.45.6
 # [all] brings every skill's own dependencies (FastF1, the nflverse readers, ...).
 # Without them the engine's start-up check finds F1 missing and tries a repair.
-RUN pip install --no-cache-dir "sports-skills[all]==${SPORTS_SKILLS_VERSION}" aiohttp
+# 0.45.6 is published on GitHub only. Constrain its origin and verify the wheel digest.
+RUN if [ "$SPORTS_SKILLS_VERSION" = "0.45.6" ]; then \
+        pip install --no-cache-dir "sports-skills[all] @ https://github.com/machina-sports/sports-skills/releases/download/v0.45.6/sports_skills-0.45.6-py3-none-any.whl#sha256=2d5130cad40d37506280075c010d14fd1f2723fc85d0a05fad90d287f3c5f9f7" aiohttp; \
+    else pip install --no-cache-dir "sports-skills[all]==${SPORTS_SKILLS_VERSION}" aiohttp; fi
 
 # The engine uses this environment as it is: it never creates a second one or
 # runs pip here. Any pip that does run is held to the pin.

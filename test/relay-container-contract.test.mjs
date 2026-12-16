@@ -35,7 +35,7 @@ const relayServerPath = join(repoRoot, "docker/relay/relay_server.py");
 const entrypointPath = join(repoRoot, "docker/relay/entrypoint.sh");
 const schemaSourcePath = join(repoRoot, "src/schema.ts");
 
-const EXPECTED_SPORTS_SKILLS_VERSION = "0.45.4";
+const EXPECTED_SPORTS_SKILLS_VERSION = "0.45.6";
 
 let dockerfile;
 /** Non-comment, non-blank Dockerfile lines with line continuations joined. */
@@ -87,6 +87,8 @@ describe("relay container contract", () => {
     );
 
     assert.ok(pipLine, "a RUN pip install of sports-skills must exist");
+    assert.ok(pipLine.includes("sports-skills[all] @ https://github.com/machina-sports/sports-skills/releases/download/v0.45.6/sports_skills-0.45.6-py3-none-any.whl#sha256=2d5130cad40d37506280075c010d14fd1f2723fc85d0a05fad90d287f3c5f9f7"));
+    assert.ok(pipLine.includes('[ "$SPORTS_SKILLS_VERSION" = "0.45.6" ]'));
     assert.match(
       pipLine,
       /sports-skills\[all\]==\$\{SPORTS_SKILLS_VERSION\}/,
