@@ -126,3 +126,21 @@ for (const cap of ["userMicros", "agentMicros"]) {
     });
   });
 }
+
+test("Event quotes require a listing and the right selector", async () => {
+  const x = catalog();
+  assert.equal((await quote("compare", x.read)).available, false);
+  x.listing.slug = x.price.serviceSlug = "event-intelligence";
+  x.listing.openapi = openapi.replace("fantasy", x.listing.slug);
+  x.listing.meters[0].key = x.price.meterSlug = "compare_event";
+  x.operation["x-zeroclick-services"] = [x.listing.slug];
+  const read = async (url) => url === x.listing.openapi
+    ? { paths: { "/markets/v1/events/compare": { post: x.operation } } }
+    : x.read(url);
+  assert.equal((await quote("compare", read)).available, false);
+  const required = ["sport", "league", "participant", "date"];
+  x.operation.requestBody.content["application/json"].schema = {
+    required, properties: Object.fromEntries(required.map(key => [key, {type: "string"}]))
+  };
+  assert.equal((await quote("compare", read)).available, true);
+});

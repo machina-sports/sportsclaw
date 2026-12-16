@@ -191,3 +191,10 @@ For a local simulation only, create a private ~/.sportsclaw/commerce/limits.json
 2. Run `sportsclaw machina approve ID` to simulate one approval within five minutes. The current quote is checked again under a local lock. Changes, expiry, reuse and exceeding either limit are rejected.
 3. Run `sportsclaw machina result ID:delivered:6000` to simulate a delivery with a cost of 6,000 USD millionths. Use failed or correction for an unbilled outcome and unknown for an unmeasured cost.
 4. Run `sportsclaw machina report` to see lookup counts and simulated results by goal. Unknown costs leave margin unset. Local simulations are never counted as actual purchases.
+
+Use `sportsclaw machina quote wc_schedule` or another `wc_<meter>` for World Cup listings.
+The separate goals `schedule`, `resolve` and `compare` require an event-intelligence
+listing. Run `node scripts/rehearse-commerce.mjs` after building to check all goals
+via public GETs and simulate a single snapshot delivery with a $0.05 cap.
+The temporary ledger is removed on exit. Redirect stdout to retain the aggregate JSON.
+The simulated amount is hypothetical and the cost remains unknown.
