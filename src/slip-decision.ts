@@ -32,6 +32,7 @@
 import {
   JevDecisionClient,
   DECISION_LIMITS,
+  answeredAsPinned,
   type ChoiceQuestion,
   type DecisionJsonValue,
   type DecisionReasonCode,
@@ -299,12 +300,15 @@ export async function runSlipDecision(body: unknown, options: SlipDecisionOption
       );
       if (!result.ok) return { ok: false, reasonCode: reasonOf(result.reasonCode) };
       const answer = result.answers.slip;
-      if (result.model !== expectedModel || answer?.type !== "choice") return { ok: false, reasonCode: "invalid_response" };
+      if (!answeredAsPinned(provider, expectedModel, result.model, env) || answer?.type !== "choice") {
+        return { ok: false, reasonCode: "invalid_response" };
+      }
       const decided =
         answer.choice !== CLARIFY &&
         answer.confidence >= SLIP_DECISION_POLICY.minConfidence &&
         marginOf(answer.probabilities) >= SLIP_DECISION_POLICY.minMargin;
-      return { ok: true, choice: answer.choice, decided, model: result.model };
+      // Downstream contracts carry the pinned model, also when the gateway served another.
+      return { ok: true, choice: answer.choice, decided, model: expectedModel };
     } catch {
       return { ok: false, reasonCode: "inference_unavailable" };
     }

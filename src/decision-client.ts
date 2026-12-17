@@ -492,6 +492,21 @@ export function gatewayDecisionRoute(
   return { wire, model: primary };
 }
 
+/**
+ * Whether a decision answered a consumer pinned to `pinned`. Off the gateway the
+ * answer must name that exact model. On the gateway route the client has already
+ * matched the reply against the configured primary and fallbacks (which carry the
+ * creator prefix and may be another model), so the configured route stands in for the pin.
+ */
+export function answeredAsPinned(
+  provider: DecisionProviderName,
+  pinned: string,
+  served: string,
+  env: Record<string, string | undefined>
+): boolean {
+  return served === pinned || gatewayDecisionRoute({ provider }, pinned, env) !== undefined;
+}
+
 export class JevDecisionClient implements DecisionProvider {
   readonly provider = "jev";
   readonly dataPolicy: DecisionDataPolicy;

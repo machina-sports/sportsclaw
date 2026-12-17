@@ -550,6 +550,21 @@ describe("watch-decision Jev failures", () => {
     });
   }
 
+  it("accepts a gateway-served answer and keeps the pinned model downstream", async () => {
+    const env = { ...ENV, SPORTSCLAW_LLM_GATEWAY: "vercel", AI_GATEWAY_API_KEY: "synthetic-gateway-key",
+      SPORTSCLAW_GATEWAY_DECISION_MODEL: "typesafe-ai/jev-1.16.0", SPORTSCLAW_GATEWAY_DECISION_FALLBACK_MODELS: "google/gemini-decision-2" };
+    for (const served of ["typesafe-ai/jev-1.16.0", "google/gemini-decision-2"]) {
+      const transport = async (_url, init) => {
+        const wire = JSON.parse(init.body);
+        const [id, q] = onlyQuestion(wire);
+        return reply(200, { model: served, answers: { [id]: follow(q) } });
+      };
+      const { result } = await decide(intentBody(), { env, transport });
+      assert.equal(result.ok, true, served);
+      assert.equal(result.model, MODEL, served);
+    }
+  });
+
   it("a network error is inference_unavailable", async () => {
     let calls = 0;
     const transport = async () => {

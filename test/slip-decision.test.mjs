@@ -298,6 +298,20 @@ describe("slip-decision selected changes", () => {
     assert.equal(targetQuestion(j.calls), undefined, "none needs no target");
   });
 
+  it("accepts a gateway-served answer and keeps the pinned model downstream", async () => {
+    const env = { ...ENV, SPORTSCLAW_LLM_GATEWAY: "vercel", AI_GATEWAY_API_KEY: "synthetic-gateway-key",
+      SPORTSCLAW_GATEWAY_DECISION_MODEL: "typesafe-ai/jev-1.16.0", SPORTSCLAW_GATEWAY_DECISION_FALLBACK_MODELS: "google/gemini-decision-2" };
+    for (const served of ["typesafe-ai/jev-1.16.0", "google/gemini-decision-2"]) {
+      const answer = plan({ action: "none", actionSpec: { confidence: 1, top: 1 } });
+      const transport = async (_url, init) => {
+        const wire = JSON.parse(init.body);
+        const answers = Object.fromEntries(Object.entries(wire.questions).map(([id, q]) => [id, answer(q, wire)]));
+        return reply(200, { model: served, answers, usage: { input_tokens: 140, output_tokens: 4 } });
+      };
+      assertStatus(await run(request("What time does Chelsea kick off?", APPEND, CONTEXT), { env, transport }), "none");
+    }
+  });
+
   it("emits sanitized receipts with the actual pinned model and no private content", async () => {
     const receipts = [];
     const j = jev(plan({ action: "remove", target: LEG_B }));

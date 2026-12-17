@@ -23,6 +23,7 @@
 
 import {
   JevDecisionClient,
+  answeredAsPinned,
   type ChoiceQuestion,
   type DecisionJsonValue,
   type DecisionReasonCode,
@@ -357,8 +358,11 @@ export async function runWatchDecision(body: unknown, options: WatchDecisionOpti
   if (!result.ok) return watchDecisionFailure(reasonOf(result.reasonCode));
 
   const answer = result.answers[request.stage];
-  if (result.model !== expectedModel || answer?.type !== "choice") return watchDecisionFailure("invalid_response");
-  const scored: Scored = { model: result.model, confidence: answer.confidence, margin: marginOf(answer.probabilities) };
+  if (!answeredAsPinned(provider, expectedModel, result.model, env) || answer?.type !== "choice") {
+    return watchDecisionFailure("invalid_response");
+  }
+  // Downstream contracts carry the pinned model, also when the gateway served another.
+  const scored: Scored = { model: expectedModel, confidence: answer.confidence, margin: marginOf(answer.probabilities) };
   const decided =
     answer.choice !== ABSTAIN &&
     scored.confidence >= WATCH_DECISION_POLICY.minConfidence &&
