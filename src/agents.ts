@@ -412,7 +412,7 @@ Always cite the market source and timestamp.
 
   scoreboard: `---
 name: The Scoreboard
-skills: [nfl, nba, nhl, mlb, wnba, cfb, cbb, football, tennis, golf, f1]
+skills: [nfl, nba, nhl, mlb, wnba, cfb, cbb, football, tennis, golf, f1, mma]
 ---
 
 ## Directives
@@ -442,7 +442,7 @@ Group by sport when showing multi-sport results.
 
   newsdesk: `---
 name: The News Desk
-skills: [news, football, nfl, nba, mlb, nhl, tennis]
+skills: [news, football, nfl, nba, mlb, nhl, tennis, mma]
 ---
 
 ## Directives

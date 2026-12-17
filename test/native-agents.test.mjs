@@ -136,6 +136,12 @@ describe("native agent CRUD", () => {
     assert.throws(() => inactivateAgent("analyst"), /built-in/i);
   });
 
+  it("lets the Scoreboard and News Desk answer MMA", () => {
+    bootstrapDefaultAgents();
+    assert.ok(loadAgent("scoreboard").skills.includes("mma"));
+    assert.ok(loadAgent("newsdesk").skills.includes("mma"));
+  });
+
   it("exposes the same lifecycle through the JSON CLI", () => {
     const run = (args, input) => {
       const result = spawnSync(
