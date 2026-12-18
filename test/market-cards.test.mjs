@@ -8,7 +8,9 @@
  *     cards (alone, nested in an event, in lists); a market missing a price,
  *     an error result and non-JSON yield none; the source's 0.0 for a missing
  *     amount is not shown as a fact; nothing is clipped;
- *   - the collector: only `polymarket_*` results are read, `cite_markets`
+ *   - reading `markets_*` results (real, trimmed sports-skills fixture): only
+ *     the Kalshi and Polymarket lists become cards, through the same readers;
+ *   - the collector: only `polymarket_*`, `kalshi_*` and `markets_*` results are read, `cite_markets`
  *     selects by id among markets really read in this run, an unknown id is
  *     refused, a later call replaces the choice, reset() forgets the choice
  *     but not what was read, and the read time is the one handed in;
@@ -414,6 +416,75 @@ describe("reading Kalshi tool results", () => {
   });
 });
 
+const MARKETS = JSON.parse(readFileSync(new URL("./fixtures/markets-results.json", import.meta.url), "utf8"));
+const marketsCards = (tool) => wire.readMarketsResult(JSON.stringify(MARKETS[tool]), READ_MS);
+const ids = (cards) => cards.map((card) => card.id);
+
+describe("reading markets_* tool results", () => {
+  it("reads get_todays_markets' Kalshi and Polymarket lists, and no other venue", () => {
+    const cards = marketsCards("markets_get_todays_markets");
+    assert.deepEqual(ids(cards), ["KXNBAGAME-26DEC18OKCCHA-OKC", "KXNBAGAME-26DEC18OKCCHA-CHA", "7570980", "7887268"]);
+    assert.deepEqual(cards[0], {
+      contract: "market-card-v1",
+      venue: "kalshi",
+      id: "KXNBAGAME-26DEC18OKCCHA-OKC",
+      question: "Oklahoma City vs Charlotte: Oklahoma City wins",
+      slug: "kxnbagame-26dec18okccha-okc",
+      eventSlug: "kxnbagame-26dec18okccha",
+      status: "active",
+      outcomes: [{ name: "Yes", price: 0.6 }, { name: "No", price: 0.4 }],
+      volume: null,
+      liquidity: null,
+      gameStartTime: null,
+      readAt: READ_AT,
+    });
+    assert.deepEqual(cards[2], {
+      contract: "market-card-v1",
+      venue: "polymarket",
+      id: "7570980",
+      question: "Thunder vs. Hornets",
+      slug: "nba-okc-cha-2026-12-18",
+      eventSlug: null,
+      status: "active",
+      outcomes: [{ name: "Thunder", price: 0.605 }, { name: "Hornets", price: 0.395 }],
+      volume: 122563.964347,
+      liquidity: null,
+      gameStartTime: "2026-12-19 00:00:00+00",
+      readAt: READ_AT,
+    });
+  });
+
+  it("reads compare_odds' Kalshi and Polymarket lists, not its other venues or quotes", () => {
+    const cards = marketsCards("markets_compare_odds");
+    assert.deepEqual(ids(cards), ["KXNBAGAME-26DEC18OKCCHA-OKC", "KXNBAGAME-26DEC18OKCCHA-CHA", "7570980", "7887268"]);
+    assert.ok(cards.every((card) => card.venue === "kalshi" || card.venue === "polymarket"));
+  });
+
+  it("reads search_entity's grouped Kalshi events and Polymarket records, skipping a zero price", () => {
+    const cards = marketsCards("markets_search_entity");
+    assert.deepEqual(ids(cards), ["KXNBA-27-BOS", "7571024", "7885663"], "KXNBA-27-ATL has a zero Yes price");
+    assert.equal(cards[0].question, "2027 Pro Basketball Champion: Will Boston win the 2027 Pro Basketball Finals?");
+    assert.deepEqual(cards[0].outcomes, [{ name: "Yes", price: 0.1 }, { name: "No", price: 0.9 }]);
+  });
+
+  it("reads get_sport_markets' full records with the venue readers as they are", () => {
+    const cards = marketsCards("markets_get_sport_markets");
+    assert.deepEqual(ids(cards), ["KXNBA-27-ATL", "KXNBA-27-BOS", "7488582", "7488596"]);
+    assert.deepEqual(cards[0].outcomes, [{ name: "Yes", price: 0.01 }, { name: "No", price: 0.99 }], "the last trade, not the bid");
+  });
+
+  it("keeps a status a compact record states, and reads nothing from an error or non-JSON", () => {
+    const closed = structuredClone(MARKETS.markets_search_entity);
+    closed.data.polymarket[0].status = "closed";
+    closed.data.kalshi[0].status = "settled";
+    const cards = wire.readMarketsResult(JSON.stringify(closed), READ_MS);
+    assert.deepEqual(cards.map((card) => card.status), ["closed", "closed", "active"]);
+    assert.deepEqual(wire.readMarketsResult(JSON.stringify({ status: false, error: "x" }), READ_MS), []);
+    assert.deepEqual(wire.readMarketsResult("not json", READ_MS), []);
+    assert.deepEqual(wire.readMarketsResult(JSON.stringify(MARKETS.markets_compare_odds), Number.NaN), []);
+  });
+});
+
 describe("market card collector", () => {
   const cite = (collector, ids) => collector.tool.execute({ market_ids: ids }, { toolCallId: "c", messages: [] }).then(JSON.parse);
 
@@ -516,6 +587,28 @@ describe("market card collector", () => {
     assert.deepEqual(reply.shown, ["KXUCLGAME-26OCT20PSGBAR-PSG", "540123"]);
     assert.deepEqual(collector.finish(), [KALSHI_CARD, CARD]);
     assert.equal(collector.checked().checkedAt, READ_AT, "the Polymarket check time is unchanged by Kalshi");
+  });
+
+  it("shows Kalshi and Polymarket markets a markets tool returned, and refuses other venues' ids", async () => {
+    const collector = wire.createMarketCardCollector();
+    collector.record("markets_get_todays_markets", JSON.stringify(MARKETS.markets_get_todays_markets), READ_MS);
+    const reply = await cite(collector, ["7570980", "KXNBAGAME-26DEC18OKCCHA-OKC", "NBA-2612190000-OKC-CHA-M"]);
+    assert.deepEqual(reply.shown, ["7570980", "KXNBAGAME-26DEC18OKCCHA-OKC"]);
+    assert.deepEqual(reply.not_fetched_this_turn, ["NBA-2612190000-OKC-CHA-M"], "a Gemini ticker is never a card");
+    assert.deepEqual(collector.finish().map((card) => card.venue), ["polymarket", "kalshi"]);
+    assert.equal(collector.checked().checkedAt, null, "a markets result is not a Polymarket check");
+  });
+
+  it("remembers every event of a large listing, not only the first", async () => {
+    const event = (n) => ({
+      slug: `game-${n}`,
+      markets: Array.from({ length: 300 }, (_, i) => skillMarket({ id: String(n * 1000 + i), slug: `game-${n}-m${i}` })),
+    });
+    const collector = wire.createMarketCardCollector();
+    collector.record("polymarket_get_todays_events", ok({ events: [event(1), event(2), event(3)] }), READ_MS);
+    const reply = await cite(collector, ["1000", "2000", "3000"]);
+    assert.deepEqual(reply.shown, ["1000", "2000", "3000"], "each event's first market is kept");
+    assert.deepEqual(collector.finish().map((card) => card.eventSlug), ["game-1", "game-2", "game-3"]);
   });
 
   it("keeps the order cited, at most three, and lets a later call replace the choice", async () => {

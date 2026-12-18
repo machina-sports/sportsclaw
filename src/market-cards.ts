@@ -20,7 +20,10 @@
  * nothing else the run read leaves room for doubt (see `readPolymarketResult`).
  *
  * Two venues: Polymarket (`polymarket_*` tools) and Kalshi (`kalshi_*` tools,
- * see `readKalshiResult`). `checkedAt` and `none_found` stay Polymarket only.
+ * see `readKalshiResult`). The combined `markets_*` tools list both venues (and
+ * others, which are not read) side by side; their Kalshi and Polymarket entries
+ * go through the same readers (see `readMarketsResult`). `checkedAt` and
+ * `none_found` stay Polymarket only.
  *
  * This module validates the wire and reads tool results. It never fetches,
  * stores, renders or talks to the network.
@@ -389,7 +392,14 @@ export function readPolymarketResult(content: string, readAtMs: number): Polymar
     return { kind: "unrecognised", cards: [] };
   }
   if (isPlain(parsed) && parsed.status === false) return { kind: "error", cards: [] };
-  const readAt = new Date(readAtMs).toISOString();
+  const { seen, cards } = walkPolymarket(parsed, new Date(readAtMs).toISOString());
+  if (seen) return { kind: "markets", cards };
+  const payload = isPlain(parsed) && parsed.status === true && Object.hasOwn(parsed, "data") ? parsed.data : parsed;
+  return { kind: isEmptyListing(payload) ? "empty_listing" : "unrecognised", cards: [] };
+}
+
+/** The Polymarket markets in one parsed value, and whether any market-shaped entry was seen. */
+function walkPolymarket(parsed: unknown, readAt: string): { seen: boolean; cards: MarketCard[] } {
   const found = new Map<string, MarketCard>();
   let visited = 0;
   let seen = false;
@@ -413,9 +423,7 @@ export function readPolymarketResult(content: string, readAtMs: number): Polymar
     }
   };
   walk(parsed, null, 0);
-  if (seen) return { kind: "markets", cards: [...found.values()] };
-  const payload = isPlain(parsed) && parsed.status === true && Object.hasOwn(parsed, "data") ? parsed.data : parsed;
-  return { kind: isEmptyListing(payload) ? "empty_listing" : "unrecognised", cards: [] };
+  return { seen, cards: [...found.values()] };
 }
 
 /** Every complete market in one sports-skills Polymarket tool result (see `readPolymarketResult`). Never throws. */
@@ -438,6 +446,8 @@ const KALSHI_STATUS: Record<string, MarketStatus> = {
  * The Yes last-trade price of a Kalshi market as a fraction, or null. Kalshi moved from
  * integer cents (`last_price: 40`) to dollar strings (`last_price_dollars: "0.4000"`);
  * the dollar string wins when both are there. Zero is the source's "no trade yet", not a price.
+ * A `markets_*` compact record has neither and carries `yes_price` in cents instead: the
+ * Yes bid, or the last trade when there is no bid, as sports-skills reports it.
  */
 function kalshiYesPrice(node: Record<string, unknown>): number | null {
   const dollars = node.last_price_dollars;
@@ -445,7 +455,7 @@ function kalshiYesPrice(node: Record<string, unknown>): number | null {
     const v = Number(dollars);
     return v > 0 && v <= 1 ? v : null;
   }
-  const cents = node.last_price;
+  const cents = Object.hasOwn(node, "last_price") ? node.last_price : node.yes_price;
   return typeof cents === "number" && Number.isFinite(cents) && cents > 0 && cents <= 100 ? cents / 100 : null;
 }
 
@@ -512,7 +522,11 @@ export function readKalshiResult(content: string, readAtMs: number): MarketCard[
     return [];
   }
   if (isPlain(parsed) && parsed.status === false) return [];
-  const readAt = new Date(readAtMs).toISOString();
+  return walkKalshi(parsed, new Date(readAtMs).toISOString());
+}
+
+/** The Kalshi markets in one parsed value. */
+function walkKalshi(parsed: unknown, readAt: string): MarketCard[] {
   const found = new Map<string, MarketCard>();
   let visited = 0;
   const walk = (node: unknown, eventTitle: string | null, eventTicker: string | null, depth: number): void => {
@@ -522,7 +536,7 @@ export function readKalshiResult(content: string, readAtMs: number): MarketCard[
       return;
     }
     if (!isPlain(node)) return;
-    if (typeof node.ticker === "string" && (Object.hasOwn(node, "last_price") || Object.hasOwn(node, "last_price_dollars"))) {
+    if (typeof node.ticker === "string" && (Object.hasOwn(node, "last_price") || Object.hasOwn(node, "last_price_dollars") || Object.hasOwn(node, "yes_price"))) {
       const card = kalshiCardFrom(node, eventTitle, eventTicker, readAt);
       if (card) found.set(card.id, card);
       return;
@@ -543,6 +557,82 @@ export function readKalshiResult(content: string, readAtMs: number): MarketCard[
   };
   walk(parsed, null, null, 0);
   return [...found.values()];
+}
+
+// ---------------------------------------------------------------------------
+// Combined markets (`markets_*` tools)
+// ---------------------------------------------------------------------------
+
+/** Keys under which a sports-skills `markets_*` result lists one venue's entries. Other venues are not read. */
+const MARKETS_KALSHI_KEYS = new Set(["kalshi", "kalshi_markets"]);
+const MARKETS_POLYMARKET_KEYS = new Set(["polymarket", "polymarket_markets"]);
+
+/**
+ * A compact Kalshi event of a `markets_*` result (`{ event_ticker, title, status, markets: [{ ticker, title, yes_price }] }`)
+ * as the full market records the Kalshi reader takes: each market keeps its own fields and gets its
+ * event's ticker, title and status, which the compact record lists only once on the event.
+ */
+function kalshiFromMarkets(entry: unknown): unknown {
+  if (!isPlain(entry) || entry.source !== "kalshi" || !Array.isArray(entry.markets)) return entry;
+  return entry.markets.map((m) =>
+    isPlain(m)
+      ? { event_ticker: entry.event_ticker, event_title: entry.title, status: entry.status, ...m }
+      : m,
+  );
+}
+
+/**
+ * A compact Polymarket record of a `markets_*` result (`{ market_id, title, slug, outcomes: [{ outcome, price }] }`)
+ * as the normalized market the Polymarket reader takes. sports-skills builds these records only
+ * from active, open markets (its Polymarket search drops the rest), so one without a `status` is active.
+ */
+function polymarketFromMarkets(entry: unknown): unknown {
+  if (!isPlain(entry) || entry.source !== "polymarket" || typeof entry.title !== "string" || !Array.isArray(entry.outcomes)) return entry;
+  return {
+    id: entry.market_id,
+    question: entry.title,
+    slug: entry.slug,
+    status: Object.hasOwn(entry, "status") ? entry.status : "active",
+    outcomes: entry.outcomes.map((o) => (isPlain(o) ? { name: o.outcome, price: o.price } : o)),
+    volume: entry.volume,
+    liquidity: entry.liquidity,
+    game_start_time: entry.game_start_time,
+  };
+}
+
+/**
+ * Every complete Kalshi and Polymarket market in one sports-skills `markets_*` tool result
+ * (`get_todays_markets`, `get_sport_markets`, `search_entity`, `compare_odds`, …), as cards.
+ * Only the lists under the Kalshi and Polymarket keys are read, each by that venue's reader;
+ * the other venues and any derived summary are not. Never throws.
+ */
+export function readMarketsResult(content: string, readAtMs: number): MarketCard[] {
+  if (!Number.isFinite(readAtMs)) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    return [];
+  }
+  if (isPlain(parsed) && parsed.status === false) return [];
+  const readAt = new Date(readAtMs).toISOString();
+  const cards: MarketCard[] = [];
+  let visited = 0;
+  const walk = (node: unknown, depth: number): void => {
+    if (depth > MAX_WALK_DEPTH || ++visited > MAX_WALK_NODES) return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, depth + 1);
+      return;
+    }
+    if (!isPlain(node)) return;
+    for (const [key, value] of Object.entries(node)) {
+      if (Array.isArray(value) && MARKETS_KALSHI_KEYS.has(key)) cards.push(...walkKalshi(value.map(kalshiFromMarkets), readAt));
+      else if (Array.isArray(value) && MARKETS_POLYMARKET_KEYS.has(key)) cards.push(...walkPolymarket(value.map(polymarketFromMarkets), readAt).cards);
+      else if (value !== null && typeof value === "object") walk(value, depth + 1);
+    }
+  };
+  walk(parsed, 0);
+  return cards;
 }
 
 // ---------------------------------------------------------------------------
@@ -586,13 +676,14 @@ const CITE_SCHEMA = {
       minItems: 1,
       maxItems: MAX_MARKET_CARDS,
       items: { type: "string", minLength: 1, maxLength: 64 },
-      description: "Ids of Polymarket markets or Kalshi market tickers you fetched in this turn, most relevant first.",
+      description: "Ids of Polymarket markets or Kalshi market tickers you fetched in this turn (from a polymarket, kalshi or markets tool), most relevant first.",
     },
   },
 } as const;
 
 export const MARKET_TOOL_DESCRIPTION =
-  `Show up to ${MAX_MARKET_CARDS} prediction markets (Polymarket or Kalshi) beside your answer as cards. Pass only the ids of markets a polymarket tool returned, or the tickers of markets a kalshi tool returned, in this turn. ` +
+  `Show up to ${MAX_MARKET_CARDS} prediction markets (Polymarket or Kalshi) beside your answer as cards. Pass only the ids of markets a polymarket tool returned, or the tickers of markets a kalshi tool returned, in this turn; ` +
+  "a markets tool's Kalshi tickers and Polymarket market ids (`market_id`) count too. " +
   "The card's question, prices, volume and read time are copied from that tool result by the app, not from you: you choose the markets, nothing else. " +
   "Calling it again replaces the earlier choice.";
 
@@ -602,7 +693,7 @@ export function marketPromptSection(): string {
     "",
     "",
     "## Market cards",
-    `When your answer is about specific Polymarket or Kalshi markets you fetched in this turn, call \`${MARKET_OUTPUT_TOOL_NAME}\` once with their ids (at most ${MAX_MARKET_CARDS}, most relevant first) before you write the answer.`,
+    `When your answer is about specific Polymarket or Kalshi markets you fetched in this turn (with a polymarket, kalshi or markets tool), call \`${MARKET_OUTPUT_TOOL_NAME}\` once with their ids (at most ${MAX_MARKET_CARDS}, most relevant first) before you write the answer.`,
     "The app draws each card from the tool result itself, so the card is extra to your answer, not a replacement: still state every number with its source and read time in the text.",
     "When both venues list the same game, you may show one card from each.",
     "Do not call it for markets you did not fetch, and do not mention the tool or the cards in your answer.",
@@ -666,6 +757,24 @@ export function createMarketCardCollector(): MarketCardCollector {
     // A market read under an event keeps that event's slug when a later read does not know it.
     const prior = read.get(card.id);
     read.set(card.id, card.eventSlug === null && prior?.eventSlug ? { ...card, eventSlug: prior.eventSlug } : card);
+  };
+
+  /**
+   * One result's cards, taken one event at a time in turn (each event's first market, then each
+   * one's second, …), so a listing of many events with hundreds of markets each does not spend
+   * the whole budget on its first event. Within an event the result's order is kept.
+   */
+  const rememberAll = (cards: MarketCard[]): void => {
+    const byEvent = new Map<string | null, MarketCard[]>();
+    for (const card of cards) {
+      const group = byEvent.get(card.eventSlug);
+      if (group) group.push(card);
+      else byEvent.set(card.eventSlug, [card]);
+    }
+    const groups = [...byEvent.values()];
+    for (let i = 0; groups.some((group) => i < group.length); i++) {
+      for (const group of groups) if (i < group.length) remember(group[i]);
+    }
   };
 
   const tool = defineTool({
@@ -745,7 +854,15 @@ export function createMarketCardCollector(): MarketCardCollector {
     finishCombo,
     record: (toolName, content, receivedAtMs) => {
       if (toolName.startsWith("kalshi_")) {
-        for (const card of readKalshiResult(content, receivedAtMs)) remember(card);
+        rememberAll(readKalshiResult(content, receivedAtMs));
+        return;
+      }
+      if (toolName.startsWith("markets_")) {
+        // Not a Polymarket check, but it can show a market, so it can block none_found like any other read.
+        const cards = readMarketsResult(content, receivedAtMs);
+        if (cards.length > 0) sawMarket = true;
+        else sawUnclear = true;
+        rememberAll(cards);
         return;
       }
       if (!toolName.startsWith("polymarket_")) return;
@@ -755,7 +872,7 @@ export function createMarketCardCollector(): MarketCardCollector {
       else sawUnclear = true;
       // An error result is not a check; the latest receipt time wins (a cache hit carries its original time).
       if (result.kind !== "error" && (checkedAtMs === null || receivedAtMs > checkedAtMs)) checkedAtMs = receivedAtMs;
-      for (const card of result.cards) remember(card);
+      rememberAll(result.cards);
     },
     reset: () => {
       selected = [];
