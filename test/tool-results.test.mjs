@@ -73,9 +73,11 @@ test("the overview has the id, size, arrays with columns and the first rows of t
   assert.equal(buildResultOverview("r1", { a: 1 }, 10), undefined);
 });
 
-test("a season schedule's overview also shows the games around now", () => {
+test("a season schedule's overview also shows the games around now", (t) => {
   const day = 86_400_000;
   const now = Date.parse("2026-12-10T12:00:00Z");
+  // The overview reads the clock itself: fix it so the games stay "around now" on any day.
+  t.mock.timers.enable({ apis: ["Date"], now });
   const games = Array.from({ length: 30 }, (_, i) => ({ id: String(i), start_time: new Date(now + (i - 20) * day + 3_600_000).toISOString(), status: i < 20 ? "final" : "scheduled" }));
   assert.deepEqual(nearestFixtureRows(games, now), [17, 18, 19, 20, 21]);
   const overview = JSON.parse(buildResultOverview("r1", { data: { events: games } }, 50_000));
