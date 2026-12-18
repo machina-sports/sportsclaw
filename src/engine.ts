@@ -7237,7 +7237,7 @@ export class sportsclawEngine {
         this.notePass("main", usageOf(retry));
         if (retry.text?.trim()) {
           finalText = retry.text;
-          this.messages.push({ role: "assistant", content: retry.text } as Message);
+          this.messages.push({ role: "assistant", content: [{ type: "text", text: retry.text }] } as Message);
         }
         if (this.config.verbose) {
           console.error(`[sportsclaw] empty final reply; retry ${retry.text?.trim() ? "answered" : "was empty too"}`);

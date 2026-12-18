@@ -96,6 +96,16 @@ describe("empty final reply", () => {
     assert.doesNotMatch(text, /Lakers beat/);
     assert.equal(model.doGenerateCalls.filter(isNudge).length, 1);
   });
+
+  it("a grounded retry answer replaces the draft in the history", async () => {
+    const { engine } = makeEngine();
+    engine.applyNumberGrounding = async () => "Lakers beat the Heat.";
+    const text = await engine.run("Who won Heat at Lakers?", caller);
+    assert.equal(text, "Lakers beat the Heat.");
+    const history = textOf(engine.messages.filter((m) => m.role === "assistant"));
+    assert.match(history, /Lakers beat the Heat\./);
+    assert.doesNotMatch(history, /138-117/);
+  });
 });
 
 describe("tool budget", () => {
