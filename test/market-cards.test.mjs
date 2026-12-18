@@ -838,6 +838,32 @@ describe("engine.run with market", () => {
     assert.deepEqual(results, [RESULT], "one result, bound to the nonce, with the price and the read time of the tool result");
   });
 
+  it("offers cite_markets on an advisory route too, where only skill tools are shortlisted", async () => {
+    // Advisory routing that shortlists the one installed Polymarket reader (c0).
+    const routing = {
+      provider: "jev", dataPolicy: "cloud_allowed", env: { TYPESAFE_API_KEY: "synthetic-key" },
+      transport: async (_url, init) => {
+        const body = JSON.parse(init.body);
+        const answers = {};
+        for (const [id, question] of Object.entries(body.questions)) {
+          const choice = id === "disposition" ? "select" : id === "c0" ? "required" : "not_required";
+          const labels = Object.keys(question.criteria);
+          answers[id] = { type: "choice", choice, confidence: 0.97, probabilities: Object.fromEntries(labels.map((l) => [l, l === choice ? 1 : 0])) };
+        }
+        return new Response(JSON.stringify({ model: body.model, answers }), { status: 200, headers: { "content-type": "application/json" } });
+      },
+    };
+    const { model, chat } = scripted([
+      [toolCall("polymarket_get_market_details", { market_id: "540123" })],
+      [toolCall("cite_markets", { market_ids: ["540123"] })],
+      [say(FINAL)],
+    ]);
+    const { results } = await runMarket(newEngine(model, { routing }));
+    assert.ok(offeredNames(chat[0]).includes("polymarket_get_market_details"), "the route shortlisted the reader");
+    assert.ok(offeredNames(chat[0]).includes("cite_markets"), "the selector is offered beside it");
+    assert.deepEqual(results, [RESULT]);
+  });
+
   it("returns no cards when the model cites nothing, or cites before reading", async () => {
     const quiet = scripted([[toolCall("polymarket_get_market_details", { market_id: "540123" })], [say(FINAL)]]);
     assert.deepEqual((await runMarket(newEngine(quiet.model))).results, [{ ...EMPTY, checkedAt: READ_AT }], "a market was read, so this is not none_found");

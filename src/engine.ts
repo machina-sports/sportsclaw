@@ -6381,8 +6381,10 @@ export class sportsclawEngine {
     // The web tools belong to no skill, so a skill shortlist can neither select
     // nor drop them: they stay offered, behind the data-tools-first gate.
     const webTools = [WEB_SEARCH_TOOL, WEB_FETCH_TOOL].filter((name) => name in tools);
+    // Card selectors belong to no skill either, but an opted-in run offers them on
+    // every route: they only package data this run already fetched.
     const advisoryTools = advisory ? [...new Set([...(routing.activeTools ?? []).filter((name) => {
-      if (noToolsExecutors.includes(name)) return true;
+      if (noToolsExecutors.includes(name) || selectors.includes(name)) return true;
       const skill = this.registry.getSkillName(name);
       return !name.startsWith("mcp__") && skill !== undefined && advisorySkills.has(skill);
     }), ...publicPool, ...webTools])] : undefined;
