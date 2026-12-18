@@ -1,0 +1,815 @@
+{
+  "_note": "Real sports-skills 0.45.6 markets_* results (NBA, 2026-12-18), trimmed to a few entries per venue.",
+  "markets_get_todays_markets": {
+    "status": true,
+    "data": {
+      "games": [
+        {
+          "sport": "nba",
+          "event_id": "401910133",
+          "name": "Oklahoma City Thunder at Charlotte Hornets",
+          "short_name": "OKC @ CHA",
+          "start_time": "2026-12-19T00:00Z",
+          "status": "not_started",
+          "home": {
+            "name": "Charlotte Hornets",
+            "abbreviation": "CHA",
+            "id": "30",
+            "score": "0"
+          },
+          "away": {
+            "name": "Oklahoma City Thunder",
+            "abbreviation": "OKC",
+            "id": "25",
+            "score": "0"
+          },
+          "espn_odds": {
+            "provider": "Draft Kings",
+            "details": "OKC -3.5",
+            "moneyline": {
+              "home": "+139",
+              "away": "-166"
+            }
+          },
+          "kalshi_markets": [
+            {
+              "source": "kalshi",
+              "event_ticker": "KXNBAGAME-26DEC18OKCCHA",
+              "title": "Oklahoma City vs Charlotte",
+              "status": "active",
+              "markets": [
+                {
+                  "ticker": "KXNBAGAME-26DEC18OKCCHA-OKC",
+                  "title": "Oklahoma City wins",
+                  "yes_price": 60,
+                  "no_price": 39,
+                  "volume": 153621.68
+                },
+                {
+                  "ticker": "KXNBAGAME-26DEC18OKCCHA-CHA",
+                  "title": "Charlotte wins",
+                  "yes_price": 39,
+                  "no_price": 60,
+                  "volume": 22217.31
+                }
+              ]
+            }
+          ],
+          "polymarket_markets": [
+            {
+              "source": "polymarket",
+              "market_id": "7570980",
+              "title": "Thunder vs. Hornets",
+              "slug": "nba-okc-cha-2026-12-18",
+              "volume": 122563.964347,
+              "game_start_time": "2026-12-19 00:00:00+00",
+              "sports_market_type": "moneyline",
+              "outcomes": [
+                {
+                  "token_id": "559469557749296796814073313261317856918122461136110386184417593512630943744",
+                  "outcome": "Thunder",
+                  "price": 0.605
+                },
+                {
+                  "token_id": "559469557749296796814073313261317856918122461136110386184417593512630943745",
+                  "outcome": "Hornets",
+                  "price": 0.395
+                }
+              ]
+            },
+            {
+              "source": "polymarket",
+              "market_id": "7887268",
+              "title": "Spread: Thunder (-3.5)",
+              "slug": "nba-okc-cha-2026-12-18-spread-away-3pt5",
+              "volume": 21896.226789,
+              "game_start_time": "2026-12-19 00:00:00+00",
+              "sports_market_type": "spreads",
+              "outcomes": [
+                {
+                  "token_id": "621044604624485145495865422375337062944183774404888887429991666656982597632",
+                  "outcome": "Thunder",
+                  "price": 0.515
+                },
+                {
+                  "token_id": "621044604624485145495865422375337062944183774404888887429991666656982597633",
+                  "outcome": "Hornets",
+                  "price": 0.485
+                }
+              ]
+            }
+          ],
+          "prophetx_markets": [
+            {
+              "source": "prophetx",
+              "event_id": 1704875688,
+              "title": "Oklahoma City Thunder at Charlotte Hornets",
+              "scheduled": "2026-12-19T00:00:00Z",
+              "tournament": "NBA",
+              "markets": [
+                {
+                  "market_key": "1704875688:64",
+                  "title": "First Half Moneyline",
+                  "type": "moneyline",
+                  "total_stake": 4785.25,
+                  "selections_available": true,
+                  "outcomes": [
+                    {
+                      "outcome": "Charlotte Hornets +127",
+                      "odds_american": 127,
+                      "implied_probability": 0.4405
+                    },
+                    {
+                      "outcome": "Oklahoma City Thunder -140",
+                      "odds_american": -140,
+                      "implied_probability": 0.5833
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "novig_markets": [
+            {
+              "source": "novig",
+              "event_id": "01a27c45-c4d0-7b53-a465-9f25ff3e571e",
+              "title": "Oklahoma City Thunder @ Charlotte Hornets",
+              "scheduled": "2026-12-19T00:05:00Z",
+              "league": "NBA",
+              "markets": [
+                {
+                  "market_id": "01a27c45-c6ae-74d0-aa5d-f828dafa7a3b",
+                  "title": "CHA",
+                  "type": "MONEY",
+                  "status": "OPEN",
+                  "fee": {
+                    "preGame": {
+                      "coefficient": "0.03",
+                      "makerCredit": "0"
+                    },
+                    "live": {
+                      "coefficient": "0.06",
+                      "makerCredit": "0.1"
+                    },
+                    "coefficient": "0.06",
+                    "makerCredit": "0.1",
+                    "charged": "WHEN_LIVE"
+                  },
+                  "voids": "FMV",
+                  "priced": true,
+                  "execution_guaranteed": false,
+                  "outcomes": [
+                    {
+                      "id": "01a27c45-c6ae-74d0-aa5d-f836960d2760",
+                      "outcome": "CHA",
+                      "best_bid": 0.39,
+                      "derived_ask": 0.395
+                    },
+                    {
+                      "id": "01a27c45-c6ae-74d0-aa5d-f8483d674a0f",
+                      "outcome": "OKC",
+                      "best_bid": 0.605,
+                      "derived_ask": 0.61
+                    }
+                  ],
+                  "book_status": "ok",
+                  "seq": 12940,
+                  "price_basis": "cached_snapshot",
+                  "retrieved_at": "2026-12-18T22:40:38.414860Z",
+                  "note": "Prices are probabilities; each contract pays $0.01. derived_ask is the complement of the best opposite bid (1 - bid; two-way markets only). Cached snapshot as of retrieved_at (retrieval time, not exchange time), not a fill guarantee."
+                }
+              ]
+            }
+          ],
+          "gemini_markets": [
+            {
+              "source": "gemini",
+              "event_ticker": "NBA-2612190000-OKC-CHA-M",
+              "title": "Oklahoma City vs Charlotte",
+              "scheduled": "2026-12-19T00:00:00Z",
+              "league": "NBA",
+              "markets": [
+                {
+                  "id": "588260",
+                  "ticker": "NBA-2612190000-OKC-CHA-M",
+                  "parent_ticker": null,
+                  "name": "Oklahoma City vs Charlotte",
+                  "league": "NBA",
+                  "sport": "basketball",
+                  "status": "active",
+                  "market_type": "moneyline",
+                  "market_subject": "contest",
+                  "market_scope": "full_contest",
+                  "start_time": "2026-12-19T00:00:00Z",
+                  "participants": [
+                    {
+                      "name": "Charlotte Hornets",
+                      "abbreviation": "CHA",
+                      "side": "home"
+                    },
+                    {
+                      "name": "Oklahoma City Thunder",
+                      "abbreviation": "OKC",
+                      "side": "away"
+                    }
+                  ],
+                  "price_basis": "cached_snapshot",
+                  "execution_guaranteed": false,
+                  "retrieved_at": "2026-12-18T22:40:38.810600Z",
+                  "outcomes": [
+                    {
+                      "id": "588260-1570099",
+                      "ticker": "OKC",
+                      "label": "Oklahoma City",
+                      "side": "away",
+                      "status": "active",
+                      "market_state": "open",
+                      "is_combo": false,
+                      "instrument_symbol": "GEMI-NBA-2612190000-OKC-CHA-M-OKC",
+                      "strike": null,
+                      "best_bid": 0.6,
+                      "best_ask": 0.61,
+                      "buy_yes": 0.61,
+                      "buy_no": 0.4,
+                      "sell_yes": 0.6,
+                      "sell_no": 0.39,
+                      "last_trade_price": 0.61
+                    },
+                    {
+                      "id": "588260-1570101",
+                      "ticker": "CHA",
+                      "label": "Charlotte",
+                      "side": "home",
+                      "status": "active",
+                      "market_state": "open",
+                      "is_combo": false,
+                      "instrument_symbol": "GEMI-NBA-2612190000-OKC-CHA-M-CHA",
+                      "strike": null,
+                      "best_bid": 0.39,
+                      "best_ask": 0.4,
+                      "buy_yes": 0.4,
+                      "buy_no": 0.61,
+                      "sell_yes": 0.39,
+                      "sell_no": 0.6,
+                      "last_trade_price": 0.39
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "kalshi_moneyline": {
+            "home": {
+              "team": "Charlotte Hornets",
+              "ticker": "KXNBAGAME-26DEC18OKCCHA-CHA",
+              "implied_probability": 0.39
+            },
+            "away": {
+              "team": "Oklahoma City Thunder",
+              "ticker": "KXNBAGAME-26DEC18OKCCHA-OKC",
+              "implied_probability": 0.6
+            },
+            "gap": 0.21
+          }
+        }
+      ],
+      "count": 1,
+      "markets_searched": true,
+      "view": "full",
+      "moneyline_board": [
+        {
+          "sport": "nba",
+          "event_id": "401910138",
+          "name": "Cleveland Cavaliers at Detroit Pistons",
+          "status": "not_started",
+          "status_detail": "12/18 - 7:30 PM EST",
+          "home": "Detroit Pistons",
+          "home_probability": 0.49,
+          "away": "Cleveland Cavaliers",
+          "away_probability": 0.49,
+          "gap": 0.0
+        }
+      ]
+    },
+    "message": "Found 12 game(s) with market data."
+  },
+  "markets_compare_odds": {
+    "status": true,
+    "data": {
+      "sport": "nba",
+      "event_id": "401910133",
+      "home_team": "Charlotte Hornets",
+      "away_team": "Oklahoma City Thunder",
+      "start_time": "2026-12-19T00:00Z",
+      "espn_odds": {
+        "home": {
+          "implied_probability": 0.41841,
+          "american": 139.0,
+          "decimal": 2.39,
+          "source": "espn",
+          "team": "Charlotte Hornets"
+        },
+        "away": {
+          "implied_probability": 0.62406,
+          "american": -166.0,
+          "decimal": 1.6024,
+          "source": "espn",
+          "team": "Oklahoma City Thunder"
+        },
+        "provider": "Draft Kings",
+        "line": "close",
+        "captured_at": null
+      },
+      "kalshi_markets": [
+        {
+          "source": "kalshi",
+          "event_ticker": "KXNBAGAME-26DEC18OKCCHA",
+          "title": "Oklahoma City vs Charlotte",
+          "status": "active",
+          "markets": [
+            {
+              "ticker": "KXNBAGAME-26DEC18OKCCHA-OKC",
+              "title": "Oklahoma City wins",
+              "yes_price": 60,
+              "no_price": 39,
+              "volume": 157176.6
+            },
+            {
+              "ticker": "KXNBAGAME-26DEC18OKCCHA-CHA",
+              "title": "Charlotte wins",
+              "yes_price": 39,
+              "no_price": 60,
+              "volume": 22337.27
+            }
+          ]
+        }
+      ],
+      "polymarket_us_markets": [
+        {
+          "id": "3202192",
+          "slug": "aec-nba-okc-cha-2026-12-18",
+          "question": "Who will win in the upcoming basketball event OKC Thunder vs CHA Hornets scheduled for December 19, 2026 at 12:00 AM UTC?",
+          "market_type": "moneyline",
+          "sports_market_type": "basketball_team_full_game_winner",
+          "status": "active",
+          "price_source": "catalog",
+          "outcomes": [
+            "Thunder",
+            "Hornets"
+          ],
+          "sides": [
+            {
+              "name": "Thunder",
+              "team": "Oklahoma City Thunder",
+              "side": "long",
+              "bid": 0.6,
+              "ask": 0.61,
+              "mid": 0.605,
+              "implied_probability": 0.605
+            },
+            {
+              "name": "Hornets",
+              "team": "Charlotte Hornets",
+              "side": "short",
+              "bid": 0.39,
+              "ask": 0.4,
+              "mid": 0.395,
+              "implied_probability": 0.395
+            }
+          ]
+        }
+      ],
+      "arbitrage_check": null,
+      "side_prices": {
+        "home": {
+          "team": "Charlotte Hornets",
+          "quotes": [
+            {
+              "venue": "espn",
+              "implied_probability": 0.41841,
+              "price_basis": "reference",
+              "execution_guaranteed": false,
+              "market_id": null,
+              "contract_id": null,
+              "outcome_id": null,
+              "price_kind": "american_moneyline_close",
+              "observed_at": null,
+              "retrieved_at": null
+            },
+            {
+              "venue": "polymarket",
+              "implied_probability": 0.395,
+              "price_basis": "reference",
+              "execution_guaranteed": false,
+              "market_id": "7570980",
+              "contract_id": "559469557749296796814073313261317856918122461136110386184417593512630943745",
+              "outcome_id": null,
+              "price_kind": "outcome_price",
+              "observed_at": null,
+              "retrieved_at": null
+            },
+            {
+              "venue": "polymarket_us",
+              "implied_probability": 0.395,
+              "price_basis": "reference",
+              "execution_guaranteed": false,
+              "market_id": "aec-nba-okc-cha-2026-12-18",
+              "contract_id": "aec-nba-okc-cha-2026-12-18",
+              "outcome_id": "short",
+              "price_kind": "book_mid",
+              "observed_at": null,
+              "retrieved_at": null
+            },
+            {
+              "venue": "prophetx",
+              "implied_probability": 0.4,
+              "price_basis": "reference",
+              "execution_guaranteed": false,
+              "market_id": "1704875688:219",
+              "contract_id": null,
+              "outcome_id": null,
+              "price_kind": "odds_american",
+              "observed_at": null,
+              "retrieved_at": null
+            },
+            {
+              "venue": "kalshi",
+              "implied_probability": 0.39,
+              "price_basis": "reference",
+              "execution_guaranteed": false,
+              "market_id": "KXNBAGAME-26DEC18OKCCHA",
+              "contract_id": "KXNBAGAME-26DEC18OKCCHA-CHA",
+              "outcome_id": null,
+              "price_kind": null,
+              "observed_at": null,
+              "retrieved_at": null
+            },
+            {
+              "venue": "gemini",
+              "implied_probability": 0.4,
+              "price_basis": "reference",
+              "execution_guaranteed": false,
+              "market_id": "NBA-2612190000-OKC-CHA-M",
+              "contract_id": "GEMI-NBA-2612190000-OKC-CHA-M-CHA",
+              "outcome_id": "588260-1570101",
+              "price_kind": "buy_yes",
+              "observed_at": null,
+              "retrieved_at": "2026-12-18T22:42:54.940913Z"
+            }
+          ],
+          "lowest_reference": null
+        },
+        "away": {
+          "team": "Oklahoma City Thunder",
+          "quotes": [
+            {
+              "venue": "espn",
+              "implied_probability": 0.62406,
+              "price_basis": "reference",
+              "execution_guaranteed": false,
+              "market_id": null,
+              "contract_id": null,
+              "outcome_id": null,
+              "price_kind": "american_moneyline_close",
+              "observed_at": null,
+              "retrieved_at": null
+            },
+            {
+              "venue": "polymarket",
+              "implied_probability": 0.605,
+              "price_basis": "reference",
+              "execution_guaranteed": false,
+              "market_id": "7570980",
+              "contract_id": "559469557749296796814073313261317856918122461136110386184417593512630943744",
+              "outcome_id": null,
+              "price_kind": "outcome_price",
+              "observed_at": null,
+              "retrieved_at": null
+            },
+            {
+              "venue": "polymarket_us",
+              "implied_probability": 0.605,
+              "price_basis": "reference",
+              "execution_guaranteed": false,
+              "market_id": "aec-nba-okc-cha-2026-12-18",
+              "contract_id": "aec-nba-okc-cha-2026-12-18",
+              "outcome_id": "long",
+              "price_kind": "book_mid",
+              "observed_at": null,
+              "retrieved_at": null
+            },
+            {
+              "venue": "prophetx",
+              "implied_probability": 0.6063,
+              "price_basis": "reference",
+              "execution_guaranteed": false,
+              "market_id": "1704875688:219",
+              "contract_id": null,
+              "outcome_id": null,
+              "price_kind": "odds_american",
+              "observed_at": null,
+              "retrieved_at": null
+            },
+            {
+              "venue": "kalshi",
+              "implied_probability": 0.6,
+              "price_basis": "reference",
+              "execution_guaranteed": false,
+              "market_id": "KXNBAGAME-26DEC18OKCCHA",
+              "contract_id": "KXNBAGAME-26DEC18OKCCHA-OKC",
+              "outcome_id": null,
+              "price_kind": null,
+              "observed_at": null,
+              "retrieved_at": null
+            },
+            {
+              "venue": "gemini",
+              "implied_probability": 0.61,
+              "price_basis": "reference",
+              "execution_guaranteed": false,
+              "market_id": "NBA-2612190000-OKC-CHA-M",
+              "contract_id": "GEMI-NBA-2612190000-OKC-CHA-M-OKC",
+              "outcome_id": "588260-1570099",
+              "price_kind": "buy_yes",
+              "observed_at": null,
+              "retrieved_at": "2026-12-18T22:42:54.940913Z"
+            }
+          ],
+          "lowest_reference": null
+        }
+      },
+      "ranking_status": "insufficient_evidence",
+      "sources": {
+        "espn": {
+          "outcome": "ok",
+          "detail": ""
+        },
+        "kalshi": {
+          "outcome": "ok",
+          "detail": "",
+          "count": 1
+        },
+        "polymarket": {
+          "outcome": "ok",
+          "detail": "Polymarket 'Spread: Thunder (-3.5)' is a 'spreads' market, not the moneyline",
+          "count": 20
+        },
+        "prophetx": {
+          "outcome": "ok",
+          "detail": "",
+          "count": 1
+        },
+        "novig": {
+          "outcome": "unmatched",
+          "detail": "Novig event 'Oklahoma City Thunder @ Charlotte Hornets' starts 2026-12-19T00:05:00Z; this game starts 2026-12-19T00:00Z",
+          "count": 1
+        },
+        "gemini": {
+          "outcome": "ok",
+          "detail": "",
+          "count": 1
+        },
+        "polymarket_us": {
+          "outcome": "ok",
+          "detail": "",
+          "count": 1
+        }
+      },
+      "polymarket_markets": [
+        {
+          "source": "polymarket",
+          "market_id": "7570980",
+          "title": "Thunder vs. Hornets",
+          "slug": "nba-okc-cha-2026-12-18",
+          "volume": 122563.964347,
+          "game_start_time": "2026-12-19 00:00:00+00",
+          "sports_market_type": "moneyline",
+          "outcomes": [
+            {
+              "token_id": "559469557749296796814073313261317856918122461136110386184417593512630943744",
+              "outcome": "Thunder",
+              "price": 0.605
+            },
+            {
+              "token_id": "559469557749296796814073313261317856918122461136110386184417593512630943745",
+              "outcome": "Hornets",
+              "price": 0.395
+            }
+          ]
+        },
+        {
+          "source": "polymarket",
+          "market_id": "7887268",
+          "title": "Spread: Thunder (-3.5)",
+          "slug": "nba-okc-cha-2026-12-18-spread-away-3pt5",
+          "volume": 21896.226789,
+          "game_start_time": "2026-12-19 00:00:00+00",
+          "sports_market_type": "spreads",
+          "outcomes": [
+            {
+              "token_id": "621044604624485145495865422375337062944183774404888887429991666656982597632",
+              "outcome": "Thunder",
+              "price": 0.515
+            },
+            {
+              "token_id": "621044604624485145495865422375337062944183774404888887429991666656982597633",
+              "outcome": "Hornets",
+              "price": 0.485
+            }
+          ]
+        }
+      ]
+    },
+    "message": "Odds comparison for Oklahoma City Thunder @ Charlotte Hornets."
+  },
+  "markets_search_entity": {
+    "status": true,
+    "data": {
+      "query": "Lakers",
+      "sport": "nba",
+      "kalshi": [
+        {
+          "source": "kalshi",
+          "event_ticker": "KXNBA-27",
+          "title": "2027 Pro Basketball Champion",
+          "status": "active",
+          "markets": [
+            {
+              "ticker": "KXNBA-27-ATL",
+              "title": "Will Atlanta win the 2027 Pro Basketball Finals?",
+              "yes_price": 0,
+              "no_price": 99,
+              "volume": 2511817.45
+            },
+            {
+              "ticker": "KXNBA-27-BOS",
+              "title": "Will Boston win the 2027 Pro Basketball Finals?",
+              "yes_price": 10,
+              "no_price": 89,
+              "volume": 3632170.34
+            }
+          ]
+        }
+      ],
+      "polymarket": [
+        {
+          "source": "polymarket",
+          "market_id": "7571024",
+          "title": "Lakers vs. Timberwolves",
+          "slug": "nba-lal-min-2026-12-18",
+          "volume": 225012.900073,
+          "game_start_time": "2026-12-19 01:00:00+00",
+          "sports_market_type": "moneyline",
+          "outcomes": [
+            {
+              "token_id": "541103724406496417720858086643025434660930883678785731990621219345622106112",
+              "outcome": "Lakers",
+              "price": 0.455
+            },
+            {
+              "token_id": "541103724406496417720858086643025434660930883678785731990621219345622106113",
+              "outcome": "Timberwolves",
+              "price": 0.545
+            }
+          ]
+        },
+        {
+          "source": "polymarket",
+          "market_id": "7885663",
+          "title": "Spread: Lakers (-1.5)",
+          "slug": "nba-lal-min-2026-12-18-spread-away-1pt5",
+          "volume": 5497.800436,
+          "game_start_time": "2026-12-19 01:00:00+00",
+          "sports_market_type": "spreads",
+          "outcomes": [
+            {
+              "token_id": "614351506764793332110494684308350941457364359968882560663011414136709971968",
+              "outcome": "Lakers",
+              "price": 0.435
+            },
+            {
+              "token_id": "614351506764793332110494684308350941457364359968882560663011414136709971969",
+              "outcome": "Timberwolves",
+              "price": 0.565
+            }
+          ]
+        }
+      ],
+      "total_results": 3
+    },
+    "message": "Found 3 market(s) matching 'Lakers'."
+  },
+  "markets_get_sport_markets": {
+    "status": true,
+    "data": {
+      "sport": "nba",
+      "kalshi": [
+        {
+          "ticker": "KXNBA-27-ATL",
+          "event_ticker": "KXNBA-27",
+          "title": "Will Atlanta win the 2027 Pro Basketball Finals?",
+          "subtitle": "Atlanta",
+          "event_title": "2027 Pro Basketball Champion",
+          "yes_bid": 0,
+          "no_bid": 99,
+          "last_price": 1,
+          "volume": 2511817.45,
+          "status": "active"
+        },
+        {
+          "ticker": "KXNBA-27-BOS",
+          "event_ticker": "KXNBA-27",
+          "title": "Will Boston win the 2027 Pro Basketball Finals?",
+          "subtitle": "",
+          "event_title": "2027 Pro Basketball Champion",
+          "yes_bid": 10,
+          "no_bid": 89,
+          "last_price": 11,
+          "volume": 3632170.34,
+          "status": "active"
+        }
+      ],
+      "polymarket": [
+        {
+          "id": "7488582",
+          "question": "Emanuel Sharpe: Points O/U 4.5",
+          "slug": "nba-nop-sac-2026-11-30-points-emanuel-sharpe-4pt5",
+          "status": "active",
+          "outcomes": [
+            {
+              "name": "Yes",
+              "price": 0.5,
+              "clob_token_id": "113769865630262929524677423233190825131900252717484115067335932837122558632610"
+            },
+            {
+              "name": "No",
+              "price": 0.5,
+              "clob_token_id": "114879600904250874094959879089137552403684453243012092417526838461500485442121"
+            }
+          ],
+          "volume": 0.0,
+          "volume_24h": 0.0,
+          "liquidity": 0.0,
+          "competitive": 0,
+          "spread": 1.0,
+          "start_date": "2026-11-30T21:23:02Z",
+          "end_date": "2026-12-01T03:00:00Z",
+          "created_at": "2026-11-30T21:22:45.008565Z",
+          "updated_at": "2026-12-08T00:02:30.787845Z",
+          "event_id": "",
+          "sports_market_type": "points",
+          "game_id": "",
+          "game_start_time": "2026-12-01 03:00:00+00",
+          "accepting_orders": true,
+          "enable_order_book": true,
+          "clob_token_ids": [
+            "113769865630262929524677423233190825131900252717484115067335932837122558632610",
+            "114879600904250874094959879089137552403684453243012092417526838461500485442121"
+          ],
+          "tags": []
+        },
+        {
+          "id": "7488596",
+          "question": "Emanuel Sharpe: 3-Pointers Made O/U 1.5",
+          "slug": "nba-nop-sac-2026-11-30-threes-emanuel-sharpe-1pt5",
+          "status": "active",
+          "outcomes": [
+            {
+              "name": "Yes",
+              "price": 0.5,
+              "clob_token_id": "114458603323805208139914262164057834003030773013545312894078134897140530256996"
+            },
+            {
+              "name": "No",
+              "price": 0.5,
+              "clob_token_id": "44909502425550481863656526787049776464265558010795248711514699431574251411823"
+            }
+          ],
+          "volume": 0.0,
+          "volume_24h": 0.0,
+          "liquidity": 0.0,
+          "competitive": 0,
+          "spread": 1.0,
+          "start_date": "2026-11-30T21:23:04Z",
+          "end_date": "2026-12-01T03:00:00Z",
+          "created_at": "2026-11-30T21:22:49.508119Z",
+          "updated_at": "2026-12-08T00:02:30.787845Z",
+          "event_id": "",
+          "sports_market_type": "threes",
+          "game_id": "",
+          "game_start_time": "2026-12-01 03:00:00+00",
+          "accepting_orders": true,
+          "enable_order_book": true,
+          "clob_token_ids": [
+            "114458603323805208139914262164057834003030773013545312894078134897140530256996",
+            "44909502425550481863656526787049776464265558010795248711514699431574251411823"
+          ],
+          "tags": []
+        }
+      ],
+      "kalshi_count": 2,
+      "polymarket_count": 2
+    },
+    "message": "Found 2 Kalshi + 2 Polymarket market(s) for nba."
+  }
+}
