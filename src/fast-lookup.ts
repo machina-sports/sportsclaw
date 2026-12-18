@@ -35,11 +35,16 @@ export function localDay(timeZone: string, now = new Date()): string {
 /** Daily-slate leagues. NFL/CFB scoreboards are week-scoped and tennis is tournament-scoped, so they keep the feed's window. */
 const DAILY_SCOREBOARDS = new Set(["nba", "wnba", "gleague", "nhl", "mlb", "cbb"].map((league) => `${league}_get_scoreboard`));
 
+/** "Today" listings that read their day in a `timezone` argument, UTC when it is left out. */
+const TIMEZONE_TODAY_TOOLS = new Set(["polymarket_get_todays_events"]);
+
 /**
  * A dateless daily `<league>_get_scoreboard` call asks the feed for "its" current
  * day, which can already be tomorrow's slate late in the caller's evening.
  * Pin it to the caller's local day so
- * "today" means the user's today. Other tools and explicit dates are unchanged.
+ * "today" means the user's today. Likewise a "today" listing called without a
+ * `timezone` gets the caller's zone, not UTC. Other tools and explicit
+ * arguments are unchanged.
  */
 export function withLocalScoreboardDate(
   toolName: string,
@@ -48,9 +53,12 @@ export function withLocalScoreboardDate(
   timeZone: string,
   now = new Date(),
 ): Record<string, unknown> {
-  if (!DAILY_SCOREBOARDS.has(toolName) || args.date !== undefined) return args;
   const properties = isRow(inputSchema) && isRow(inputSchema.properties) ? inputSchema.properties : undefined;
-  if (!properties || !("date" in properties)) return args;
+  if (!properties) return args;
+  if (TIMEZONE_TODAY_TOOLS.has(toolName)) {
+    return args.timezone === undefined && "timezone" in properties ? { ...args, timezone: timeZone } : args;
+  }
+  if (!DAILY_SCOREBOARDS.has(toolName) || args.date !== undefined || !("date" in properties)) return args;
   return { ...args, date: localDay(timeZone, now) };
 }
 

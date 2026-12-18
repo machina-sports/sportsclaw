@@ -32,6 +32,23 @@ test("explicit dates, week-scoped leagues, other tools and dateless schemas are 
   assert.equal(withLocalScoreboardDate("nhl_get_scoreboard", { type: "object", properties: {} }, noDate, "America/Los_Angeles", lateEvening), noDate);
 });
 
+test("a Polymarket today listing without a timezone gets the caller's zone, not UTC", () => {
+  const tzSchema = { type: "object", properties: { sport: { type: "string" }, date: { type: "string" }, timezone: { type: "string" } } };
+  const tool = "polymarket_get_todays_events";
+  assert.deepEqual(withLocalScoreboardDate(tool, tzSchema, { sport: "nba" }, "America/Los_Angeles", lateEvening), { sport: "nba", timezone: "America/Los_Angeles" });
+  assert.deepEqual(
+    withLocalScoreboardDate(tool, tzSchema, { sport: "nba", date: "2026-12-14" }, "America/New_York", lateEvening),
+    { sport: "nba", date: "2026-12-14", timezone: "America/New_York" },
+    "an explicit date is kept and read in the caller's zone",
+  );
+  const explicit = { sport: "nba", timezone: "UTC" };
+  assert.equal(withLocalScoreboardDate(tool, tzSchema, explicit, "America/Los_Angeles", lateEvening), explicit);
+  const noZone = { sport: "nba" };
+  assert.equal(withLocalScoreboardDate(tool, schema, noZone, "America/Los_Angeles", lateEvening), noZone, "a schema without timezone is unchanged");
+  const other = { sport: "nba" };
+  assert.equal(withLocalScoreboardDate("polymarket_get_sports_events", tzSchema, other, "America/Los_Angeles", lateEvening), other);
+});
+
 test("takeTimeZone parses --time-zone and removes it from args", () => {
   const args = ["games", "--time-zone", "America/Sao_Paulo", "today"];
   assert.equal(cli.takeTimeZone(args), "America/Sao_Paulo");
