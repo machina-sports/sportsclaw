@@ -1618,6 +1618,14 @@ def create_app() -> web.Application:
     return app
 
 
-if __name__ == "__main__":
+def main() -> None:
     log(f"Starting on port {PORT}")
-    web.run_app(create_app(), host="0.0.0.0", port=PORT, handler_cancellation=True)
+    # SIGTERM stops admission. Allow an already queued request to run and flush its final line.
+    web.run_app(
+        create_app(), host="0.0.0.0", port=PORT, handler_cancellation=True,
+        shutdown_timeout=max(0, QUERY_QUEUE_SECONDS) + MAX_QUERY_TIMEOUT + 10,
+    )
+
+
+if __name__ == "__main__":
+    main()

@@ -65,6 +65,8 @@ spec:
       labels:
         app: sportsclaw-relay
     spec:
+      # 355s default HTTP drain plus 15s for process cleanup.
+      terminationGracePeriodSeconds: 370
       imagePullSecrets:
         - name: dockerhub-secret
       containers:
