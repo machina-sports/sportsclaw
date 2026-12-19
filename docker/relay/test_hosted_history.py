@@ -41,6 +41,21 @@ PROGRESS = {"contract": "run-progress-v1"}
 PROGRESS_TEXT = {"contract": "run-progress-v2"}
 
 
+class RelayShutdown(unittest.TestCase):
+    def test_drain_covers_queued_query_and_fits_both_pods(self):
+        with mock.patch.object(relay_server.web, "run_app") as run:
+            relay_server.main()
+        options = run.call_args.kwargs
+        self.assertTrue(options["handler_cancellation"])
+        drain = options["shutdown_timeout"]
+        self.assertGreater(drain, relay_server.MAX_QUERY_TIMEOUT + relay_server.QUERY_QUEUE_SECONDS)
+        for manifest in ("k8s/base/deployment.yaml", "k8s-manifest.yaml"):
+            spec = (Path(__file__).parent / manifest).read_text()
+            grace = next(line.split(":")[1] for line in spec.splitlines()
+                         if line.startswith("      terminationGracePeriodSeconds:"))
+            self.assertGreater(int(grace), drain)
+
+
 class _Lines:
     def __init__(self, lines):
         self._lines = list(lines)

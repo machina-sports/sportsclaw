@@ -19,6 +19,13 @@ engine and its actual tools; phrases such as "licensed feed" in quoted history
 cannot trigger a canned premium/setup response. This does not enable YOLO mode,
 change MCP allowlists, grant write access, or bypass operator approvals.
 
+On SIGTERM the relay stops listening and lets active requests finish, including
+the final NDJSON response. The drain budget is `RELAY_QUERY_QUEUE_SECONDS` +
+`RELAY_MAX_QUERY_TIMEOUT` + 10 seconds (355 seconds by default). Keep the pod's
+`terminationGracePeriodSeconds` at least 15 seconds above this when changing
+limits. An idle relay need not wait out the budget. Client disconnects still
+cancel queries; a missing final response does not mean a run is safe to replay.
+
 Queries accept a nonempty prompt of at most 20,000 characters. `timeout` must be
 an integer from 1 through `RELAY_MAX_QUERY_TIMEOUT` (default 300 seconds).
 `RELAY_TIMEOUT` defaults to 180 seconds. `RELAY_MAX_QUERY_CONCURRENCY` defaults
